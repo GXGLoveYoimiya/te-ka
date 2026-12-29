@@ -457,6 +457,23 @@ const Words = (() => {
     go(0, 0, []); return all.length === 1 ? all[0] : [new Bit(k, h)];
   }
 
+  const VOICED = 'がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽ', CLEAR = 'かきくけこさしすせそたちつてとはひふへほはひふへほ';
+  // 词典里这几个汉字能不能这么读，连着别的词时开头变浊音的也算
+  function reads(k, y, dict) { const has = r => dict.exact(k).some(x => soundOf(x) === r) || !!dict.heads.get(k)?.has(r), i = VOICED.indexOf(y[0]); return has(y) || i >= 0 && has(CLEAR[i] + y.slice(1)); }
+  // 中间夹着假名、只写了一个读音的，如 受け取[うけと]り，拆成 受[う]け取[と]。只有一种对法、每个汉字词典里又都这么读才拆，否则返回 null
+  function apart(k, y, dict) {
+    for (let i = 0; i < k.length; i++) {
+      if (i > 0 && !(isKana(k[i - 1]) && !isKana(k[i]))) continue; const w = k.slice(i); if (![...w].some(isKana)) break;
+      const run = w.match(/[ぁ-ゖァ-ヺー]+|[^ぁ-ゖァ-ヺー]+/g), h = hira(y), all = [];
+      const go = (n, p, got) => {
+        if (all.length > 1) return; if (n === run.length) { if (p === h.length) all.push(got); return; } const t = run[n];
+        if (isKana(t[0])) { if (h.startsWith(hira(t), p)) go(n + 1, p + t.length, got + t); } else for (let e = p + 1; e <= h.length; e++) { const r = h.slice(p, e); if (reads(t, r, dict)) go(n + 1, e, `${got} ${t}[${r}]`); }
+      };
+      go(0, 0, ''); if (all.length === 1) return k.slice(0, i) + all[0]; if (all.length > 1) return null;
+    }
+    return null;
+  }
+
   // 给一个词补上汉字写法；chosen 是用户在几个同音词里选的那个（没选过是 null）。uk 平时多写假名，by 汉字是查词典来的，ask 读音相同的不同词，要用户选
   const Forms = o => ({ k: [], uk: false, by: false, ask: [], also: [], ...o }), both = (a, b) => { for (const c of a) if (b.includes(c)) return true; return false; };
   function enrich(w, dict, chosen = null) {
@@ -487,7 +504,9 @@ const Words = (() => {
   // 写成 ?5 的音调：不确定，只供参考
   const maybe = s => { const t = trim(s); return /^[?？]/.test(t) ? accents(t.replace(/[?？]/g, '')) || [] : []; };
   const LONG = 1000; // 再长的一行不会是单词，正则也受不了
-  const bare = s => s.replace(edges, ''), isPos = s => s.length < 100 && POS.test(bare(trim(s)));
+  // 括号成对、但没有把整段括住的，如 verb (intransitive)，不能去
+  const opens = rx.g(OPEN), shuts = rx.g(SHUT), wrapped = rx(`^${OPEN}[\\s\\S]*${SHUT}$`), partly = s => (s.match(opens) || []).length === (s.match(shuts) || []).length && !wrapped.test(s);
+  const bare = s => partly(trim(s)) ? s : s.replace(edges, ''), isPos = s => s.length < 100 && POS.test(bare(trim(s)));
   const br = rx.gi`<br\s*\/?>|\s*↵\s*`, tag = /<[a-z/][^>]*>/giu, coded = rx.g`&#(\d{1,6});`;
   // nl 是 <br> 换成什么
   const clean = (s, nl = ' ') => /[*<&↵]/.test(s) ? trim(s.replace(/\*\*/g, '').replace(br, () => nl).replace(tag, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(coded, (_, n) => { const c = int(n); return c >= 32 && c <= 0xFFFF ? String.fromCharCode(c) : ''; }).replace(/&amp;/g, '&')) : trim(s);
@@ -539,7 +558,7 @@ const Words = (() => {
     for (const c of 'yka') if (c in put) put[c] = flat(c);
     if (put.y !== undefined) { const x = inner(put.y); if (x) { put.y = x[1]; if (!('k' in put)) put.k = x[0]; } }
     const pk = put.k, n = pk === undefined ? null : inner(pk); let y = put.y || '', k = [];
-    if (n) { k = [n[0]]; y = y || n[1]; } else if (pk !== undefined) { if (allKana(pk)) y = y || pk; else k = several(pk); }
+    if (n) { k = [n[0]]; y = y || n[1]; } else if (pk !== undefined) { if (!allKana(pk)) k = several(pk); else if (!y) y = pk; else if (map) k = several(pk).filter(x => hira(pure(x)) !== hira(pure(y)) || /[～〜]/.test(x) && !/[～〜]/.test(y)); } // 只有假名的另一种写法，如 やはり・やっぱり
     return [new Word({ y, k, a: accents(put.a || '') || [], t: bare(flat('t')), m: flat('m'), e: put.e || '', n: put.n || '', s: flat('s').replace(/^♪/, ''), doubt: maybe(put.a || '') }), flat('l')];
   }
   const bullet = rx`^(?:\d+[.、．)]|[\-*•●])\s*`, headMark = rx(`^(?:${MARK}|[ぁ-ゖァ-ヺー])+`), headKana = rx`^[～〜]?[ぁ-ゖァ-ヺー][ぁ-ゖァ-ヺー～〜…・]*(?:\s+[ぁ-ゖァ-ヺー～〜]+)*(?![一-龠々])`, headAny = rx`^[^\s\[\]［］【】〔〕()（）<>〈〉⓪①-⑳]+`;
@@ -1008,6 +1027,13 @@ const Words = (() => {
   function lettered(before, y, all) { const s = alphabet.exec(before.slice(-9)); return !!s && spelled([...s[0]].map(c => LETTERS[(c > 'z' ? String.fromCharCode(c.charCodeAt(0) - 0xFEE0) : c).toLowerCase().charCodeAt(0) - 97]), y).some(x => all.includes(x)); }
   // 用横线连着的号码，一位一位念的，如 3493(さんよんきゅうさん)-3945
   const phoned = (k, y, before, after) => /^[0-9０-９]+$/.test(k) && (dashed.test(before.slice(-60)) || dashing.test(after.slice(0, 8))) && spelled([...k].map(c => DIGITS[c.charCodeAt(0) & 15]), y).includes('');
+  // 和前面的词、后面的假名拼成一个词后词典里有的，如 株式(かぶしき)会社(がいしゃ)、引越(ひっこ)し；或者读音连着前面的片假名一起标了的，如 アレルギー体質(アレルギーたいしつ)
+  const markedEnd = new RegExp(markedWord.source + '$');
+  function inWord(k, y, before, after, dict) {
+    const has = (w, r) => dict.exact(w).some(x => soundOf(x) === r) || !!dict.heads.get(w)?.has(r), m = markedEnd.exec(before.slice(-40)); if (m && has(m[1] + k, hira(m[2]) + y)) return true;
+    const f = /[ァ-ヺー]{2,}$/.exec(before.slice(-40)), a = f ? hira(f[0]) : ''; if (a && y.startsWith(a) && has(k, y.slice(a.length))) return true;
+    const t = (/^[ぁ-ゖ]{1,3}/.exec(after) || [''])[0]; for (let i = 1; i <= t.length; i++) if (has(k + t.slice(0, i), y + t.slice(0, i))) return true; return false;
+  }
   function doubt(src, dict) {
     const o = new Set(), l = src.split('\n').filter(x => x[0] !== '#');
     for (const x of l) { const z = tidy(x); for (const q of z.matchAll(markedWord)) { const [whole, k, r] = q;
@@ -1015,7 +1041,7 @@ const Words = (() => {
       let m = numeral.exec(h); if (m && m[2] && !unit.has(m[2])) m = null; const a = m ? m[1] : '', u = m ? m[2] : '', full = m ? count(a) + (unit.get(u) || '') : '';
       // 数字只查百位以上：十以内和量词连读的说法多，容易误报
       if (a.length > 1 ? h.length > 2 && /[百千]/.test(h) && !'本杯匹分'.includes(h[h.length - 1]) && full !== y : h === k && k.length > 1 && all.length > 0 && !all.includes(y) && !(u && full === y))
-        if (!lettered(z.slice(0, q.index), y, all) && !phoned(k, y, z.slice(0, q.index), z.slice(q.index + whole.length))) o.add(whole);
+        if (!lettered(z.slice(0, q.index), y, all) && !inWord(k, y, z.slice(0, q.index), z.slice(q.index + whole.length), dict) && !phoned(k, y, z.slice(0, q.index), z.slice(q.index + whole.length))) o.add(whole);
     } }
     for (const x of l) { for (const m of x.matchAll(slips)) o.add(m[0]); for (const m of x.matchAll(measured)) if (off(m)) o.add(m[0]); }
     return [...o];
@@ -1077,7 +1103,7 @@ const Words = (() => {
   const KANA_NOTE = rx.i`\s*[(（]([^()（）]*[写寫書书用][^()（）]*(?:假名|仮名|かな)[^()（）]*|[^()（）]*(?:假名|仮名|かな)[^()（）]*[写寫書多][^()（）]*|[^()（）]*usually[^()（）]*kana[^()（）]*)[)）]`, KANA_NOTES = new RegExp(KANA_NOTE.source, 'giu');
   const kanaNote = w => { const m = /[(（]/.test(w.m) && KANA_NOTE.exec(w.m); return m ? trim(m[1]) : null; }, sense = w => trim(w.m.replace(KANA_NOTES, '')) || w.m;
 
-  return { Word, Bit, Seg, Sentence, Dict, CIRCLE, NOGROUP, TAIL, isKana, hasKana, hasHan, han, pure, classOf, align, enrich, isHead, accents, maybe, isPos, once, cell, cells, read, text, prose, shown, surface, plain, heading, slices, unhead, isLesson, split, sameLesson, number, arranged, unitKey, tagged, mixed, polish,
+  return { Word, Bit, Seg, Sentence, Dict, CIRCLE, NOGROUP, TAIL, isKana, hasKana, hasHan, han, pure, classOf, align, apart, enrich, isHead, accents, maybe, isPos, once, cell, cells, read, text, prose, shown, surface, plain, heading, slices, unhead, isLesson, split, sameLesson, number, arranged, unitKey, tagged, mixed, polish,
     write, writeWords, line, unread, columns, mark: markSegs, compose, examples, example, toSentence, toWord, show, annotate, doubt, breaks, joints, wrap, groups, moras, pitch, circle, key: w => w.key, grade, days, due, state, setState, kanaNote, sense, speaker };
 })();
 if (typeof module !== 'undefined') { module.exports = globalThis.Words = Words; for (const n of ['Verbs', 'Guess', 'Grammar']) if (!globalThis[n]) require('./' + n.toLowerCase() + '.js'); }
@@ -2107,15 +2133,17 @@ const Fields = (() => {
   // 自己导出的表格和卡片用这些列名，一定认得对
   const OWN = { Kind: R.KIND, Book: R.BOOK, Lesson: R.LESSON, Title: R.TITLE, Group: R.GROUP, No: R.NO, Speaker: R.WHO, Scene: R.SCENE, Break: R.GAP, Japanese: R.JP, Reading: R.READ, Accent: R.ACCENT, POS: R.POS, Meaning: R.MEAN, Example: R.EX, Note: R.NOTE, Sound: R.SOUND, Source: R.SOURCE, Order: R.ORDER };
   const own = new Map(Object.entries(OWN).map(([k, v]) => [k.toLowerCase(), v]));
-  const reading = 'furigana|kana|reading|ruby|hiragana|yomi|读音|讀音|发音|發音|假名|注音|よみ|読み|ふりがな|かな|仮名|読み方', meaning = 'def|mean|transl|gloss|english|chinese|意思|释义|釋義|解释|解釋|中文|翻译|翻譯|译文|譯文|汉译|意味|訳|뜻|^(?:en|cn|zh|m|back)$';
+  const reading = 'furigana|kana|reading|ruby|hiragana|yomi|读音|讀音|发音|發音|假名|注音|よみ|読み|ふりがな|かな|仮名|読み方', meaning = 'def|mean|transl|gloss|english|chinese|意思|释义|釋義|解释|解釋|中文|翻译|翻譯|译文|譯文|汉译|意味|訳|뜻|^(?:en|cn|zh|m|back|español|espanol|français|francais|deutsch|русский|한국어|português|portugues)$';
   const ci = s => new RegExp(s, 'iu'), isRead = ci(reading), isMean = ci(meaning), idA = ci('(?:^|[^a-z])(?:id|guid|uuid)$|^key$'), idB = /[a-z]ID$|Id$/;
   const notes = ci('note|笔记|筆記|备注|備註|備考|メモ|plus|补充|補充|remark|comment|memo|extra|解説|说明|說明|hint|語源|语源');
   const rules = [
     [ci('段落编号|段落編號|句号码|^(?:no|番号)$'), R.NO], [ci('排序|顺序|順序|编号|編號|序号|序號|sort|order|index|^#$|frequency|^rank$|単語番号'), R.ORDER], [{ test: s => idA.test(s) || idB.test(s) }, R.ID],
     [ci('audio|sound|录音|錄音|音频|音頻|音声|pronunciation file'), R.SOUND], [ci('pitch|accent|音调|音調|声调|聲調|アクセント'), R.ACCENT], [ci('词性|詞性|品詞|part.?of.?speech|pos$|word.?type|word.?class'), R.POS],
     [ci('^(?:book|书|書|书名|書名|教材|本)$'), R.BOOK], [ci('^(?:lesson|课|課|课次|課次|chapter|レッスン)'), R.LESSON], [ci('^(?:unit|单元|單元)$'), R.ID], [ci('title|标题|標題'), R.TITLE],
-    [isMean, R.MEAN], [notes, R.NOTE], [isRead, R.READ], [ci('kanji|expression|word|vocab|front|单词|單詞|単語|日文|日语|日語|日本語|汉字|漢字|表记|表記|写法|寫法|japanese|jp|target|text|question|正面'), R.JP]];
+    [isMean, R.MEAN], [notes, R.NOTE], [isRead, R.READ], [ci('kanji|expression|word|vocab|front|单词|單詞|単語|日文|日语|日語|日本語|汉字|漢字|表记|表記|写法|寫法|japanese|japon[eéê]s|japonais|japanisch|японск|일본어|jp|target|text|question|正面'), R.JP]];
   const family = rx.i`^(?:sent(?:ence)?s?|example(?: ?sentences?)?|ex(?=[ _\-]?\d|$|[ _\-])|例句|例文|用例)[ _\-]*`, tail = rx`[ _\-]?(\d+)$`, exSound = ci('audio|sound|录音|音频|音声'), exType = ci('type|类|類|关系');
+
+  const nth = /^\d{1,2}(?=\D)/, hans = /SC|CN|Hans|简体|簡體字?中文|简中/, hant = /TC|TW|HK|Hant|繁體|繁体|繁中/, hole = /[【\[][….・\s　]*[】\]]|[(（][….\s　]*[)）]|[＿_]+/, aside = /^[(（][^)）]*[)）]$/;
 
   // ---- 一格里的文字
   const sound = /\[sound:([^\]]+)\]/g, hasSound = /\[sound:[^\]]+\]/, image = /<img\b[^>]*>/gi, junk = /<(style|script)\b|<!--/gi, lineEnd = /<br\s*\/?>|<\/(?:div|p|li|tr|h\d)>|<(?:div|p|li|tr|h\d)\b[^>]*>/gi;
@@ -2142,6 +2170,8 @@ const Fields = (() => {
   const spare = new RegExp(`(?<![${B}])[ 　]+(?=[${B}]+[(（][ぁ-ゖァ-ヺー]+[)）])|(?<=[)）ぁ-ゖァ-ヺー])[ 　]+(?=[${B}]+[(（][ぁ-ゖァ-ヺー]+[)）])`, 'g');
   // Anki 的注音写法 漢字[かんじ] 换成 漢字(かんじ)；前面的空格只在用来隔开汉字时留着
   const ruby = s => s.replace(bracket, '($1)').replace(spare, ''), marked = new RegExp(`([${B}]+)[(（]([ぁ-ゖァ-ヺー]+)[)）]`, 'g'), isMarked = s => s.search(marked) >= 0;
+  // 一格里夹着假名的注音逐字对好，见 Words.apart
+  const chunk = /(?<![^\s　>;。、！？「」])([^\s　<>;\[\]。、！？「」]*[一-龠々])\[([ぁ-ゖァ-ヺー]+)]/g, apart = (s, dict) => s.includes('[') ? s.replace(chunk, (m, k, y) => Words.apart(k, y, dict) ?? m) : s;
   const bare = s => ruby(s).replace(marked, '$1').replace(/[ 　]/g, ''), letters = s => Core.letters(bare(s)), hasKanji = s => /[一-龠々]/.test(s), jp = s => /[ぁ-ゖァ-ヺー]/.test(s);
   const kana = s => { const r = Words.once(ruby(s)); if (!isMarked(r)) return null; const x = r.replace(marked, '$2').replace(/[ 　]/g, ''); return hasKanji(x) ? null : x; };
 
@@ -2151,19 +2181,20 @@ const Fields = (() => {
   // ---- 认列
   const most = (l, share, ok) => l.length > 0 && l.filter(x => ok(x)).length >= l.length * share, at = (l, i) => l[i] ?? '';
   // 有词典时，没有列名的表也分得清哪一列是汉字写法、哪一列是中文意思
-  function guess(s, dict = null) {
+  function guess(s, dict = null, traditional = false) {
     const sample = s.rows.length <= 240 ? s.rows : Array.from({ length: 240 }, (_, i) => s.rows[Math.floor(i * s.rows.length / 240)]), raw = s.fields.map((_, i) => sample.map(r => at(r.cells, i)).filter(x => !blank(x))), text = raw.map(l => l.map(flat).filter(Boolean));
     const share = i => text[i].length ? text[i].filter(jp).length / text[i].length : 0, isAccent = x => Words.accents(x) !== null;
     const out = s.fields.map((f, i) => {
       const name = trim(f), mine = own.get(name.toLowerCase()); if (mine) return Slot(mine);
       const t = tail.exec(name), n = t && Core.int(t[1]) || (t && Core.int(t[1]) === 0 ? 0 : 1), core = name.replace(tail, '').replace(/_/g, ' '), fam = family.exec(core), rest = fam ? core.slice(fam[0].length) : core, snd = most(raw[i], .6, x => hasSound.test(x) && !flat(x));
-      if (fam) return Slot(snd || exSound.test(rest) ? R.EXSOUND : isMean.test(rest) ? R.EXMEAN : isRead.test(rest) ? R.EXREAD : exType.test(rest) ? R.EXTAG : R.EX, n);
+      if (fam) return Slot(snd || exSound.test(rest) ? R.EXSOUND : isMean.test(rest) ? R.EXMEAN : isRead.test(rest) ? R.EXREAD : exType.test(rest) ? R.EXTAG : R.EX, nth.test(rest) ? +nth.exec(rest)[0] : n);
       if (snd) return Slot(R.SOUND); const r = (rules.find(([x]) => x.test(core)) || [0, R.NONE])[1];
       return Slot(r === R.ACCENT && !most(text[i], .6, isAccent) || r === R.SOUND && raw[i].length && !raw[i].some(x => hasSound.test(x) || x.startsWith('♪')) ? R.NOTE : r);
     });
     const has = r => out.some(x => x.role === r), all = out.map((_, i) => i), free = () => all.filter(i => out[i].role === R.NONE && text[i].length), top = l => l.reduce((a, i) => a < 0 || share(i) > share(a) ? i : a, -1), where = r => out.findIndex(x => x.role === r);
-    // 没有单词那一列、只有句子的
-    if (!has(R.JP) && !has(R.READ)) { const to = { EX: R.JP, EXREAD: R.READ, EXMEAN: R.MEAN, EXSOUND: R.SOUND }; for (const i of all) if (out[i].n === 1 && to[out[i].role]) out[i] = Slot(to[out[i].role]); }
+    // 没有单词那一列、只有句子的；读音那一列和句子差不多长时，是整句的读音
+    const long = r => Math.max(0, ...all.filter(i => out[i].role === r && out[i].n === 1).map(i => text[i].reduce((q, x) => q + bare(x).length, 0)));
+    if (!has(R.JP) && (!has(R.READ) || long(R.EX) > 0 && long(R.READ) >= long(R.EX) * .8)) { const to = { EX: R.JP, EXREAD: R.READ, EXMEAN: R.MEAN, EXSOUND: R.SOUND }; for (const i of all) if (out[i].n === 1 && to[out[i].role] && !(out[i].role === R.EXREAD && has(R.READ))) out[i] = Slot(to[out[i].role]); }
     // 列名看不出来的，看内容
     for (const i of free()) { const t = text[i]; if (!has(R.ACCENT) && most(t, .9, isAccent) && t.some(x => [...x].some(c => Words.CIRCLE.includes(c)))) out[i] = Slot(R.ACCENT); else if (!has(R.POS) && most(t, .8, Words.isPos)) out[i] = Slot(R.POS); }
     if (!has(R.JP) && !has(R.READ)) {
@@ -2182,6 +2213,11 @@ const Fields = (() => {
     for (const i of free()) out[i] = Slot(R.NOTE);
     // 只能有一列的，后面重复的当备注
     for (const r of [R.JP, R.READ, R.ACCENT, R.LESSON, R.BOOK]) all.filter(i => out[i].role === r).slice(1).forEach(i => { out[i] = Slot(R.NOTE); });
+    // 一句一条的，长篇讲解会把句子挤到下面，默认不要；用户可以选回来
+    if (isLines(s, out)) for (const i of all) if (out[i].role === R.NOTE && !own.has(s.fields[i].toLowerCase()) && text[i].length && text[i].reduce((q, x) => q + x.length, 0) > text[i].length * 40) out[i] = Slot(R.NONE);
+    // 同一个意思简体、繁体各写了一列的，只留一列
+    const [drop, keep] = traditional ? [hans, hant] : [hant, hans];
+    for (const i of all) if ((out[i].role === R.MEAN || out[i].role === R.EXMEAN) && drop.test(s.fields[i])) { const base = s.fields[i].replace(drop, ''); if (all.some(k => k !== i && out[k].role === out[i].role && out[k].n === out[i].n && text[k].length && keep.test(s.fields[k]) && s.fields[k].replace(keep, '') === base)) out[i] = Slot(R.NONE); }
     return out;
   }
 
@@ -2189,14 +2225,18 @@ const Fields = (() => {
   const unit = rx.i`^(?:第\s*[0-9０-９一二三四五六七八九十百]+\s*[单單]元|unit\s*\d+|ユニット\s*\d+)$`, kindName = ci('^(?:单词|單詞|單字|词汇|詞彙|生词|単語|語彙|vocab(?:ulary)?|words?|(?:基本|应用|應用)?(?:课文|課文)|句子|例句|短句|例文|文章|本文|会话|會話|会話|sentences?|phrases?|articles?|dialogu?es?|default|默认|预设|デフォルト)$');
   const storyName = ci('应用课文|應用課文|会话|會話|会話|読み物|阅读|閱讀|文章|本文|articles?|stor(?:y|ies)|dialogu?es?'), lineName = ci('课文|課文|句|例文|会话|會話|会話|sentence|phrase|文章|本文|article|dialog'), digits = /^[0-9０-９]{1,3}$/;
   const isLesson = s => Words.isLesson(s) && !unit.test(s), first = (...l) => { for (const f of l) { const x = typeof f === 'string' ? f : f(); if (x) return x; } return ''; }, lastOf = (l, ok) => { let i = l.length - 1; while (i >= 0 && !ok(l[i])) i--; return i; };
-  function place(r, book, lesson, file, only) {
-    const deck = r.path.map(trim).filter(Boolean), k = lastOf(deck, x => kindName.test(x)), leaf = k < 0 ? '' : deck[k], dirs = deck.filter(x => !kindName.test(x) && !unit.test(x)), name = l => l.filter(x => !unit.test(x) && !kindName.test(x)).join(' '), P = (book, lesson, tag = null) => ({ book, lesson, leaf, tag });
-    if (lesson && !digits.test(lesson)) { const i = dirs.indexOf(lesson); return P(first(book, () => name(i < 0 ? dirs : dirs.slice(0, i)), file), lesson); }
+  const dirsOf = path => path.map(trim).filter(x => x && !kindName.test(x) && !unit.test(x));
+  // 各个牌组深浅不一（有的词直接在上层，有的在下层）时，共同的最上面几层是同一本书；返回有几层，层数都一样时为 0
+  function shared(sheets) { const seen = new Map(); for (const s of sheets) for (const r of s.rows) { const k = r.path.join('\0'); if (!seen.has(k)) seen.set(k, dirsOf(r.path)); } const l = [...seen.values()].filter(x => x.length); if (new Set(l.map(x => x.length)).size < 2) return 0; let n = 0; while (n < l[0].length && l.every(x => x[n] === l[0][n])) n++; return n; }
+  function place(r, book, lesson, file, only, top) {
+    const deck = r.path.map(trim).filter(Boolean), k = lastOf(deck, x => kindName.test(x)), leaf = k < 0 ? '' : deck[k], dirs = dirsOf(r.path), name = l => l.filter(x => !unit.test(x) && !kindName.test(x)).join(' '), P = (book, lesson, tag = null) => ({ book, lesson, leaf, tag });
+    if (lesson && !digits.test(lesson)) { const i = dirs.findIndex(x => x === lesson || isLesson(x)); return P(first(book, () => name(i < 0 ? dirs : dirs.slice(0, i)), file), lesson); }
     // 标签：新标日初级::第1单元::第1课，取最里面那个“第几课”
     for (const t of r.tags) { const p = t.split('::').map(x => trim(x.replace(/_/g, ' '))), i = lastOf(p, isLesson); if (i >= 0) return P(first(book, () => name(dirs.filter(x => !isLesson(x))), () => name(p.slice(0, i)), file), p[i], t); }
     const i = lastOf(dirs, isLesson); if (i >= 0) return P(first(book, () => name(dirs.slice(0, i)), file), dirs[i]);
     if (lesson) return P(first(book, () => name(dirs), file), '第' + lesson + '课');
     if (only && r.tags.length) { const t = r.tags[0], p = t.split('::'); return P(first(book, () => name(dirs), () => name(p.slice(0, -1)), file), p.at(-1).replace(/_/g, ' '), t); }
+    if (top && dirs.length) return P(first(book, () => name(dirs.slice(0, top))), name(dirs.slice(top)));
     if (dirs.length > 1) return P(first(book, () => name(dirs.slice(0, -1))), dirs.at(-1));
     return P(first(book, () => name(dirs), file), '');
   }
@@ -2209,9 +2249,18 @@ const Fields = (() => {
     return most(l, .6, x => { const b = bare(x); return b.length > 7 && ('。？！?!'.includes(b.at(-1)) || politeEnd.test(b)); });
   }
   const real = s => /^[\t-\r ]*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?[fd]?[\t-\r ]*$/i.test(s) ? parseFloat(s) : null, short = (l, n) => { const s = l.join(' · '); return s.slice(0, n); };
+  // 单词或读音那一格有好几行时，第一行才是单词，后面是说明；读音接连几行都是假名的，是几种读法。返回要用的和剩下的。整格只有括号里的外文（如“(no kanji forms)”）当作没写
+  function head(s, read) { const l = plain(s).split('\n'), ok = x => { const y = kana(x) ?? x; return jp(y) && !hasKanji(y) && !latin.test(y); }, i = read ? l.findIndex(x => !ok(x)) : 1, n = Math.max(1, i < 0 ? l.length : i), a = l.slice(0, n).join('/'); return [aside.test(a) && !jp(a) && !hasKanji(a) ? '' : a, l.slice(n).join('\n')]; }
+  // 备注里只是把单词或读音又写了一遍的不要；注音和读音不一样的留着
+  function echo(v, j, read) { if (v.length > 200) return false; const x = Kana.hira(letters(v)); if (!x) return false; const y = kana(read) ?? bare(read), z = kana(v); return (x === Kana.hira(letters(j)) || x === Kana.hira(letters(y))) && (z === null || !y || Kana.hira(z) === Kana.hira(y)); }
+  // a 里挖了空、b 是填好的同一句
+  function filled(a, b) {
+    if (!hole.test(a)) return false; const p = a.split(new RegExp(hole.source, 'g')).map(letters), w = letters(b), n = p.reduce((q, x) => q + x.length, 0); if (n < 1 || n >= w.length || !w.startsWith(p[0]) || !w.endsWith(p.at(-1))) return false;
+    let at = p[0].length; for (const x of p.slice(1, -1)) { const i = w.indexOf(x, at); if (i < 0) return false; at = i + x.length; } return at + p.at(-1).length <= w.length;
+  }
   // name 是文件名，没写书名时用；kinds 是用户给每一组指定的类型，-1 为自动；clip 由媒体文件名查到 { id }
   async function build(sheets, slots, name, dict, kinds = [], clip = () => null) {
-    const bins = new Map(), study = {}, used = new Set(), lost = {}, missing = []; let pictures = 0, absent = 0; const lose = (k, v) => { (lost[k] ||= new Set()).add(v); };
+    const bins = new Map(), study = {}, used = new Set(), lost = {}, missing = []; let pictures = 0, absent = 0; const top = shared(sheets), lose = (k, v) => { (lost[k] ||= new Set()).add(v); };
     const sounds = s => { const t = trim(s); if (t.startsWith('♪')) return trim(t.slice(1)); for (const [, n] of s.matchAll(sound)) { const c = clip(n) || clip(plain(n)); if (!c) { absent++; continue; } used.add(c.id); return c.id; } return ''; }; // 一格里有几段录音时用第一段
     const keep = s => s.replace(sound, (_, n) => { const c = clip(n); if (!c) return ''; used.add(c.id); return '♪' + c.id; });
     for (let si = 0; si < sheets.length; si++) {
@@ -2219,27 +2268,33 @@ const Fields = (() => {
       const cols = {}; for (const r of ROLES) cols[r] = []; slot.forEach((x, i) => cols[x.role].push(i)); const only = byTag(s), pick = (r, l) => { for (const i of l) { const x = r.cells[i]; if (x !== undefined && !blank(x)) return x; } return ''; };
       let order = s.rows; const o = cols.ORDER[0]; if (o !== undefined) { const v = s.rows.map(r => real(plain(at(r.cells, o)))); if (v.every(x => x !== null)) order = s.rows.map((_, i) => i).sort((a, b) => v[a] - v[b]).map(i => s.rows[i]); }
       const force = kinds[si] ?? -1, asLine = !cols.KIND.length && isLines(s, slot), exs = uniq(slot.filter(x => x.role === R.EX || x.role === R.EXREAD).map(x => x.n)).sort((a, b) => a - b);
-      for (const r of order) {
+      // 读音那一格没有假名（如“(no readings)”）时，用另一个写读音的列
+      const spares = cols.NOTE.filter(i => isRead.test(s.fields[i])), yomiOf = r => { const x = pick(r, cols.READ); if (jp(plain(x))) return x; const i = spares.find(i => jp(plain(at(r.cells, i))) && jp(head(r.cells[i], true)[0])); return i === undefined ? x : r.cells[i]; };
+      const voice = get => sounds(get(R.SOUND)) || sounds(get(R.READ)) || sounds(get(R.JP)); // 没有单独的录音那一列时，可能写在读音或单词那一格里
+      for (const q of order) {
+        const r = q.cells.some(c => c.includes('[')) ? { ...q, cells: q.cells.map((c, i) => slot[i]?.role === R.SOURCE ? c : apart(c, dict)) } : q;
         await Core.pause(); const get = k => pick(r, cols[k]); for (const c of r.cells) if (c.includes('<')) pictures += (c.slice(0, c.lastIndexOf('>') + 1).match(image) || []).length;
-        const kind = plain(get(R.KIND)), p = place(r, flat(get(R.BOOK)), flat(get(R.LESSON)), name, only);
+        const kind = plain(get(R.KIND)), p = place(r, flat(get(R.BOOK)), flat(get(R.LESSON)), name, only, top);
         for (const t of r.tags) if (t !== p.tag && !['marked', 'leech'].includes(t.toLowerCase()) && !t.split('::').some(isLesson)) lose(Lost.TAG, t); for (const x of [...(p.tag ? p.tag.split('::') : []), ...r.path]) if (unit.test(trim(x))) lose(Lost.UNIT, trim(x));
         const type = force >= 0 ? force : kind ? Math.max(0, ['word', 'phrase', 'article', 'grammar'].indexOf(kind.toLowerCase())) : !asLine ? 0 : storyName.test(p.leaf) ? 2 : 1, title = type !== 2 ? '' : ruby(flat(get(R.TITLE))) || p.leaf;
         const key = [p.book, p.lesson, type, title].join('\0'); let bin = bins.get(key); if (!bin) bins.set(key, bin = { book: p.book, lesson: p.lesson, type, heading: title, words: [], lines: [], rest: [], n: 0 });
-        const notesOf = []; for (const i of cols.NOTE) { const v = plain(at(r.cells, i)), f = s.fields[i], label = own.has(f.toLowerCase()) || notes.test(f) ? '' : trim(f); if (v && !notesOf.some(x => x.endsWith(v))) notesOf.push(label ? label + '：' + v : v); }
+        const has = v => notesOf.some(x => x.endsWith(v) || v.length < 200 && letters(v) && letters(x).endsWith(letters(v)));
+        const yomi = type === 0 && !kind ? yomiOf(r) : get(R.READ), notesOf = []; for (const i of cols.NOTE) { const v = plain(at(r.cells, i)), f = s.fields[i], label = own.has(f.toLowerCase()) || notes.test(f) ? '' : trim(f); if (v && (kind || !echo(v, plain(get(R.JP)), plain(yomi))) && !has(v)) notesOf.push(label ? label + '：' + v : v); }
         const mean = uniq(cols.MEAN.map(i => plain(at(r.cells, i))).filter(Boolean)), empty = () => lose(Lost.EMPTY, short(r.cells.map(flat).filter(Boolean).slice(0, 3), 40));
         if (type === 3) {
           const src = plain(keep(get(R.SOURCE))), h = flat(ruby(plain(get(R.JP)))), g = flat(get(R.GROUP)); if (!src && !h) { empty(); continue; }
           const c = src ? Grammar.chunks(src)[0] : null; bin.lines.push(Grammar.write([src ? { group: g, head: c ? c.head : h, lines: c ? c.lines : [] } : { group: g, head: h, lines: [...mean, ...notesOf].flatMap(x => x.split('\n')) }]));
-        } else if (type > 0) line(get, bin, mean, notesOf, sounds(get(R.SOUND)), lose);
+        } else if (type > 0) line(get, bin, mean, notesOf, voice(get), lose);
         else {
           const ex = exs.flatMap(n => {
             const x = role => pick(r, cols[role].filter(i => slot[i].n === n)), mine = slot.some((q, i) => q.role === R.EX && q.n === n && s.fields[i] === 'Example'), rawEx = x(R.EX), a = plain(mine ? keep(rawEx) : rawEx), b = plain(x(R.EXREAD)), same = !!b && (!a || letters(a) === letters(b)); if (!same && b) lose(Lost.READING, b);
             const m = flat(x(R.EXMEAN)), tag = flat(x(R.EXTAG)), z = sounds(x(R.EXSOUND)) || (mine ? '' : sounds(rawEx)), lines = (same ? b : a).split('\n').filter(l => !blank(l));
             return lines.map((l, i) => mine ? l : Words.example(ruby(l), i === lines.length - 1 ? m + (tag ? '〔' + tag + '〕' : '') : '', i === 0 ? z : ''));
           }).join('\n');
-          const list = words(flat(get(R.JP)), flat(get(R.READ)), flat(get(R.ACCENT)), !kind, dict);
-          if (!list.length) { const k = bare(flat(get(R.JP))); if (!k) empty(); else { missing.push(k); bin.n++; bin.rest.push(Words.line('？', k, '', flat(get(R.POS)), mean.join('；'), ex, notesOf.join('\n'), sounds(get(R.SOUND)))); } }
-          const snd = sounds(get(R.SOUND)), pos = flat(get(R.POS)), g = flat(get(R.GROUP));
+          const [j, more] = kind ? [flat(get(R.JP)), ''] : head(get(R.JP), false), [read, also] = kind ? [flat(get(R.READ)), ''] : head(yomi, true); for (const v of [more, also]) if (v && !has(v)) notesOf.push(v);
+          const list = words(j, read, flat(get(R.ACCENT)), !kind, dict);
+          if (!list.length) { const k = bare(j); if (!k) empty(); else { missing.push(k); bin.n++; bin.rest.push(Words.line('？', k, '', flat(get(R.POS)), mean.join('；'), ex, notesOf.join('\n'), voice(get))); } }
+          const snd = voice(get), pos = flat(get(R.POS)), g = flat(get(R.GROUP));
           for (const w of list) { const x = w.copy({ t: pos, m: mean.map(v => v.replace(/\n/g, ' ')).join('；'), e: ex, g, n: [...notesOf, ...(w.n ? [w.n] : [])].join('\n'), s: snd }); bin.words.push(x); bin.n++; if (r.study) study[x.key] = r.study; }
         }
       }
@@ -2269,7 +2324,7 @@ const Fields = (() => {
   function line(get, bin, mean, notesOf, snd, lose) {
     const src = plain(get(R.SOURCE)), a = plain(get(R.JP)), b = plain(get(R.READ)), ma = mean.join('\n').split('\n').filter(Boolean), noSlash = s => bare(s).replace(/\//g, '');
     // Source 是导出时留的原样；在 Anki 里改过日文的不用它
-    const j = src && (!a || noSlash(src) === noSlash(a)) ? src : b && (!a || !isMarked(ruby(a)) && isMarked(ruby(b)) && bare(a) === bare(b)) ? b : a; if (b && j !== b && kana(a) === null && j !== src) lose(Lost.READING, b);
+    const j = src && (!a || noSlash(src) === noSlash(a)) ? src : b && (!a || !isMarked(ruby(a)) && isMarked(ruby(b)) && bare(a) === bare(b) || filled(a, b)) ? b : a; if (b && j !== b && kana(a) === null && j !== src) lose(Lost.READING, b);
     const lines = j.split('\n').map(x => trim(ruby(x))).filter(Boolean); if (!lines.length) return; const no = flat(get(R.NO)), who = flat(get(R.WHO)), gap = !!flat(get(R.GAP)), m = ma.length === lines.length ? ma : lines.map((_, i) => i === lines.length - 1 ? ma.join(' ') : '');
     const scene = [...plain(get(R.SCENE)).split('\n'), ...notesOf.flatMap(x => x.split('\n'))].filter(x => !blank(x)).map(x => x.replace(/[(（]/g, '〔').replace(/[)）]/g, '〕')).join('\n');
     lines.forEach((l, i) => bin.lines.push(Words.compose(i === 0 && bin.lines.length > 0 && (gap || lines.length > 1) && !!bin.lines.at(-1), i ? '' : scene, i ? '' : no, i ? '' : who, l.replace(/\|/g, '／'), m[i], snd))); if (lines.length > 1) bin.lines.push('');
@@ -2526,12 +2581,12 @@ const Pack = (() => {
     }
   }
   // f 是文件或粘贴的文字。name 是文件里没写书名时用的
-  async function open(f, { name = '', book = '', lesson = '', progress, signal } = {}) {
+  async function open(f, { name = '', book = '', lesson = '', traditional = false, progress, signal } = {}) {
     const isText = typeof f === 'string', blob = isText ? new Blob([f]) : f, title = book || name || (isText ? '' : (f.name || '').replace(/\.[^.]*$/, '').replace(/ ?\(\d+\)$/, '')); progress?.(.05);
     // AI 的检查结果也从这里导入
     if (blob.size < 4e6) { const b = new Uint8Array(await blob.arrayBuffer()); if (b.length > 1 && b[0] !== 0x50) { let s = ''; try { s = isText ? f : Formats.decode(b); } catch (_) {} const l = s && Check.read(s); if (l) return new Job({ checks: l, book, lesson }); } }
     stop(signal); await Store.lexicon(); progress?.(.3); stop(signal); let r; try { r = await Formats.open(blob, title); } catch (e) { throw e.kind || e.name === 'AbortError' ? e : fail('bad', e.message); } stop(signal); progress?.(.6);
-    const job = new Job({ source: r.source, zip: r.zip, book, lesson, slots: r.source.sheets.map(s => Fields.guess(s, Store.dict)) }); job.kinds = job.slots.map(() => -1); await job.again(); stop(signal); progress?.(1);
+    const job = new Job({ source: r.source, zip: r.zip, book, lesson, slots: r.source.sheets.map(s => Fields.guess(s, Store.dict, traditional)) }); job.kinds = job.slots.map(() => -1); await job.again(); stop(signal); progress?.(1);
     if (!job.pack.parts.length && !job.hasSettings && !job.hasStudy && !job.sheets.length) throw fail('none'); return job;
   }
 
@@ -4357,8 +4412,8 @@ const going = (s, stop) => { const bar = h('i', { style: 'transform:scaleX(0)' }
 const frame = (title, note, body, foot) => h('div.wrap', { style: 'max-width:760px' }, head(title, note, back), body, foot && h('div.savebar', null, foot), h('div', { style: 'height:20px' }));
 function importPage(r) {
   const page = h('div.page.tone.safe'); let job = null, ctl = new AbortController(), busy = true, draw = () => {}; const into = {}, opt = { sounds: true, settings: true, study: true, replace: false };
-  const fail = e => { busy = false; if (e.name === 'AbortError') return; fill(page, frame(t('xIn'), r.file?.name || '', h('p', { style: 'padding:40px 8px;line-height:1.6', role: 'alert' }, t({ newer: 'kNewer', full: 'xFull', none: 'xNone' }[e.kind] || 'xBad')), wide(t('wFile'), () => chooseFile('', f => { r.file = f; run(); }), { go: true }))); };
-  async function run() { ctl = new AbortController(); busy = true; const g = going(t('xReading'), () => { ctl.abort(); back(); }); fill(page, frame(t('xIn'), r.file?.name || '', g)); try { job = await Pack.open(r.file ?? r.text, { book: r.book || '', lesson: r.lesson || '', progress: g.at, signal: ctl.signal }); } catch (e) { return fail(e); } busy = false; if (job.checks) return replaceNav({ tab: 1, view: 'check', book: r.book || Store.books[0]?.name, checks: job.checks }, 0); show(); }
+  const fail = e => { busy = false; if (e.name === 'AbortError') return; fill(page, frame(t('xIn'), r.file?.name || '', h('p', { style: 'padding:40px 8px;line-height:1.6', role: 'alert' }, t({ newer: 'kNewer', full: 'xFull', none: 'xNone' }[e.kind] || (/太大|allocation|out of memory/i.test(e.message) ? 'xBig' : 'xBad'))), wide(t('wFile'), () => chooseFile('', f => { r.file = f; run(); }), { go: true }))); };
+  async function run() { ctl = new AbortController(); busy = true; const g = going(t('xReading'), () => { ctl.abort(); back(); }); fill(page, frame(t('xIn'), r.file?.name || '', g)); try { job = await Pack.open(r.file ?? r.text, { book: r.book || '', lesson: r.lesson || '', traditional: /^zh-(TW|HK)$/.test(LANG), progress: g.at, signal: ctl.signal }); } catch (e) { return fail(e); } busy = false; if (job.checks) return replaceNav({ tab: 1, view: 'check', book: r.book || Store.books[0]?.name, checks: job.checks }, 0); show(); }
   function show() {
     const p = job.pack, books = new Map(); p.parts.forEach(x => { if (!books.has(x.book)) books.set(x.book, []); books.get(x.book).push(x); }); const names = [...books.keys()], y = page.scrollTop, target = b => into[b] ?? (Store.like?.(b || r.book || '') || b || r.book || t('words')), picks = names.map(b => bookPick(names.length < 2 ? t('wBook') : b, target(b), b, v => { into[b] = v; ok(); }));
     const clash = p.parts.some(x => Store.book(target(x.book))?.lessons.some(l => Words.sameLesson(l.name, x.lesson))), body = h('div'), sounds = p.sounds ? (p.sounds.size ?? p.sounds.length ?? Object.keys(p.sounds).length) : 0, go = wide(t('xIn'), save, { go: true }), ok = () => { go.disabled = !(p.parts.length || opt.settings && job.hasSettings || opt.study && job.hasStudy) || picks.some(x => x.bad()); };
