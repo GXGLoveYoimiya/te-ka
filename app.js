@@ -3820,7 +3820,7 @@ function practicePage() {
       qEl.mark(); drawEcho(); drawTip(); }
     kb.classList.toggle('on', G.ownKeyboard && G.padShown); const wantPad = G.ownKeyboard && G.padShown;
     if (wantPad) { const id = G.pad + '/' + G.face + '/' + innerWidth + 'x' + innerHeight; if (padBox.id2 !== id || !padBox.firstChild) { padBox.id2 = id; fill(padBox, keyboard()); } padBox.firstChild.guide?.(G.guide); } else if (padBox.firstChild) fill(padBox);
-    document.body.classList.toggle('typing', wantPad); barRoom(); drawBoard(); if (full) drawOptions();
+    document.body.classList.toggle('typing', wantPad); barRoom(); keyBox?.check(); drawBoard(); if (full) drawOptions();
   };
   function drawBoard() { const want = HARD.on && !G.ownKeyboard && localStorage.getItem('kh-board') !== '0' && innerWidth >= 700; if (!want) { if (board.firstChild) fill(board); return; } if (!board.firstChild || board.mode !== G.phys) { board.mode = G.phys; fill(board, keyChart()); } board.firstChild.hint(); }
   function drawOptions() {
@@ -4465,7 +4465,13 @@ const flip = (title, on, change, o = {}) => { const b = h('button.press.set', { 
 const fold = (title, text, o = {}) => { const a = icon('Next', 13, 'dim'), body = h('div.inset.dim', { hidden: true, style: 'white-space:pre-wrap;font-size:calc(14*var(--s));line-height:1.6;overflow-wrap:anywhere;user-select:text' }), b = h('button.press.set', { 'aria-expanded': 'false', onclick: () => { const on = body.hidden; if (on) body.textContent = typeof text === 'function' ? text() : text; body.hidden = !on; a.style.transform = on ? 'rotate(90deg)' : ''; b.setAttribute('aria-expanded', String(on)); } }, o.icon && icon(o.icon, 22, 'dim'), h('span.t', null, title), a); a.style.transition = 'transform .18s'; return [b, body]; };
 const site = (title, url, ic, note) => h('a.press.set', { href: url, target: '_blank', rel: 'noopener', style: 'text-decoration:none' }, icon(ic, 22, 'dim'), h('span.t', null, title, h('small', { style: 'font-family:Nunito,var(--ui);white-space:pre-line' }, (note ? note + '\n' : '') + url.replace('https://', '').replace(/\/$/, ''))), icon('Open', 16, 'acc'));
 function keyLines(done) { const flicks = [0, 3, 5].includes(G.pad), face = G.face; return [choice(t('pad'), PADS.map(i => [i, tl('pads')[i]]), G.pad, v => { G.changePad(v); done(); }, { icon: 'Keyboard' }), flicks ? choice(t('face'), [[1, t('face1')], [3, t('face3')], [2, t('face2')], [0, t('never')]], face, v => G.set('face', v), { icon: 'Eye' }) : choice(t('face'), [[1, t('always')], [0, t('never')]], face & 1, v => G.set('face', face & 2 | v), { icon: 'Eye' }), choice(t('tip'), [[1, t('onerr')], [2, t('always')], [0, t('never')]], G.tip, v => G.set('tip', v), { icon: 'Bulb' }), fold(t('guide'), () => t(['noteB', 'noteB1', 'noteB2', 'noteB3', 'noteB4', 'noteB5'][G.pad]) + '\n\n' + t('note') + (G.kanji ? '\n' + t('noteR') : ''), { icon: 'Help' })]; }
-function keySheet() { const box = h('div', { style: 'margin:0 -20px' }), draw = () => fill(box, keyLines(draw)); draw(); sheet(t('padSet'), '', box); }
+// 键盘设置小窗：摆在键盘上方，不挡键盘，开着也能点键盘；键盘收起或换了一种就跟着收起，改别的几项时留着
+let keyBox = null;
+function keySheet() {
+  const me = sheet(t('padSet'), '', h('div.lines', null, keyLines(() => {}))), v = me.e.previousElementSibling, pad = G.pad; me.e.classList.add('slim');
+  const place = () => { const r = document.querySelector('.pad')?.getBoundingClientRect(); if (!r) return; Object.assign(me.e.style, { top: 'auto', bottom: innerHeight - r.top + 10 + 'px', left: r.left + r.width / 2 + 'px', translate: '-50% 0', maxHeight: r.top - 20 + 'px' }); if (v?.classList.contains('veil')) v.style.bottom = innerHeight - r.top + 'px'; };
+  place(); keyBox = { check() { if (!me.e.isConnected || me.e.classList.contains('out')) keyBox = null; else if (!G.ownKeyboard || !G.padShown || G.pad !== pad) { keyBox = null; me.close(); } else place(); } };
+}
 // ---- 记录
 function statsPage() {
   const page = h('div.page.tone.safe'); let mode = G.mode, words = null; const box = h('div.wrap.statw'); page.append(box);

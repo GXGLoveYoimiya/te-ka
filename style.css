@@ -324,3 +324,5 @@ body.typing #bar{display:none}
 @media (max-width:374px){.kinds>button{padding:0 5px}.kinds{font-size:calc(13.5*var(--s))}.lhead h1{font-size:calc(16*var(--s))}.lhead{padding-left:12px;padding-right:10px}.sheet{padding:16px}.acts .act{font-size:12px}}
 @media (max-width:599px){.sel b{font-size:calc(15*var(--s))}}
 @media (hover:hover) and (pointer:fine){.ans:hover,.gfound [role=button]:hover{background:color-mix(in srgb,var(--key) 55%,transparent)}.act:hover,.pill:hover,.disc:hover{filter:brightness(.96)}.bigcard.tapme:hover{filter:brightness(1.03)}.caps>button:not(.on):hover,.lite>button:not(.on):hover{color:var(--accent)}}
+/* 键盘设置小窗：窄一些、行距紧一些 */
+.sheet.slim{width:min(316px,calc(100vw - 32px));padding:14px 0 6px;gap:4px;border-radius:24px}.slim>.row{padding:0 12px 0 20px}.slim h2{font-size:calc(17*var(--s))}.slim .set{gap:11px;font-size:calc(15*var(--s));min-height:44px;padding-top:5px;padding-bottom:5px}.slim .set .v{font-size:calc(13*var(--s))}
