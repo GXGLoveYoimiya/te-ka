@@ -3264,7 +3264,8 @@ const Novels = (() => {
 
   // ---- 是不是电子书
   const STUDY = /^\s*@(book|words|phrases|article|grammar|title|unit|check)\b/m;
-  function likely(s) { if (STUDY.test(s.slice(0, 20000))) return false; const l = s.slice(0, 60000).split('\n').filter(x => x.trim()); if (l.filter(x => x.includes('|') || x.includes('\t')).length * 5 > l.length) return false; return s.length > 12000 || s.length > 3000 && split(lines(s)).length > 2; }
+  const study = s => STUDY.test(s.slice(0, 20000));
+  function likely(s) { if (study(s)) return false; const l = s.slice(0, 60000).split('\n').filter(x => x.trim()); if (l.filter(x => x.includes('|') || x.includes('\t')).length * 5 > l.length) return false; return s.length > 12000 || s.length > 3000 && split(lines(s)).length > 2; }
 
   // ---- 编码
   const COMMON = new Set('的一是不了在人有我他這個个們们中来來上大为為和国國地到以说說时時要就出会會也你对對生能而子那得着下自之年过過发發後后作里裡道行所然家事成方多经經么麼去法学學如都同现現当當没沒动動面起看定天分还還进進好小部其些主样樣理心她本前开開但因只从從想实實日意无無力它与與长長把机機第手头頭文见見被什二等话話回老给給世位次门門声聲走女四神何安少才目太再做白光住死今あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんがぎぐげござじずぜぞだでどばびぶべぼっゃゅょアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン。，、「」');
@@ -3364,7 +3365,7 @@ const Novels = (() => {
   }
   function web(s, name) { const fb = s.slice(0, 2000).includes('<FictionBook'), heads = [], l = html(s, { heads }), tag = k => { const m = new RegExp(`<${k}\\b[^>]*>([^]*?)</${k}>`, 'i').exec(s); return m ? html(m[1]).map(plain).join(' ') : ''; }; return Novel(tag(fb ? 'book-title' : 'title') || name, fb ? tag('author') : '', cut(l, [], heads)); }
   const isWeb = (s, ext) => ['html', 'htm', 'xhtml', 'fb2'].includes(ext.toLowerCase()) || s.slice(0, 2000).includes('<FictionBook');
-  return { R0, R1, R2, IMG, SUB, plain, size, likely, decode, number, lines, split, text, html, epub, web, isWeb, unescape };
+  return { R0, R1, R2, IMG, SUB, plain, size, study, likely, decode, number, lines, split, text, html, epub, web, isWeb, unescape };
 })();
 if (typeof module !== 'undefined') Object.assign(globalThis, { Novels });
 
@@ -4585,7 +4586,7 @@ const Cases = (() => {
     async read(file, sure) {
       const ext = /\.([^.]+)$/.exec(file.name || '')?.[1].toLowerCase() || '', name = (file.name || '').replace(/\.[^.]+$/, '').replace(/ ?\(\d+\)$/, '') || t('nBook'), b2 = new Uint8Array(await file.slice(0, 2).arrayBuffer());
       if (b2[0] === 0x50 && b2[1] === 0x4B) { const z = await Zip.open(file); if (!z.has('META-INF/container.xml')) return null; return { novel: await Novels.epub({ names: z.names, size: n => z.get(n).size, read: n => z.bytes(n) }, name), zip: z }; }
-      if (['json', 'csv', 'tsv'].includes(ext) || file.size > 60e6) return null; const s = Novels.decode(new Uint8Array(await file.arrayBuffer())), web = Novels.isWeb(s, ext); if (web) return { novel: Novels.web(s, name) }; return { plain: true, novel: sure || Novels.likely(s) ? Novels.text(s, name) : null };
+      if (['json', 'csv', 'tsv'].includes(ext) || file.size > 60e6) return null; const s = Novels.decode(new Uint8Array(await file.arrayBuffer())), web = Novels.isWeb(s, ext); if (web) return { novel: Novels.web(s, name) }; return { plain: true, tagged: Novels.study(s), novel: sure || Novels.likely(s) ? Novels.text(s, name) : null };
     },
     async put({ novel: n, zip }, title, tell) {
       const id = Date.now().toString(36), b = { id, title, author: n.author, names: n.parts.map(p => p.title), sizes: n.parts.map(Novels.size), cover: n.cover, time: Date.now() }, pics = [...(n.images || [])]; let i = 0; await load();
@@ -4687,7 +4688,7 @@ function novelPage(r) {
   let from = null, moved = false;
   box.addEventListener('pointerdown', e => { moved = false; from = e.pointerType !== 'mouse' && !rolls() && e.isPrimary ? [e.clientX, e.clientY, Date.now()] : null; });
   box.addEventListener('pointermove', e => { if (!from || turning || !secs[0] || Date.now() - heldAt < 700) return; const dx = e.clientX - from[0]; if (!moved && Math.abs(dx) < 9) return; moved = true; secs[0].style.transition = ''; secs[0].style.transform = `translateX(${-leaf * (W + GAP) + dx}px)`; });
-  const release = e => { if (!from) return; const [x, , at] = from, dx = e.clientX - x; from = null; if (!moved) return; if (e.type === 'pointerup' && Math.abs(dx) > (Date.now() - at < 300 ? 24 : W * .28)) turn(dx < 0 ? 1 : -1); else if (secs[0]) { secs[0].style.transition = 'transform .2s'; secs[0].style.transform = `translateX(${-leaf * (W + GAP)}px)`; } }; box.addEventListener('pointerup', release); box.addEventListener('pointercancel', release);
+  const release = e => { if (!from) return; const [x, , at] = from, dx = e.clientX - x; from = null; if (!moved) return; if (e.type === 'pointerup' && Math.abs(dx) > (Date.now() - at < 300 ? 24 : W / 6)) turn(dx < 0 ? 1 : -1); else if (secs[0]) { secs[0].style.transition = 'transform .2s'; secs[0].style.transform = `translateX(${-leaf * (W + GAP)}px)`; } }; box.addEventListener('pointerup', release); box.addEventListener('pointercancel', release);
   // 鼠标移到最上面或最下面时，上下两条自己出来
   page.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse' || bars || e.buttons || !toc.hidden) return; const y = e.clientY - page.getBoundingClientRect().top; if (y < 14 || y > page.clientHeight - 30) { bars = true; draw(); } });
   let wheel = 0; box.addEventListener('wheel', e => { if (rolls() || e.ctrlKey) return; e.preventDefault(); const y = Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX; if (Date.now() - wheel < 260 || Math.abs(y) < 8) return; wheel = Date.now(); turn(y > 0 ? 1 : -1); }, { passive: false });
@@ -4746,9 +4747,11 @@ const going = (s, stop) => { const since = performance.now(), wait = ms => new P
 const frame = (title, note, body, foot) => h('div.wrap', { style: 'max-width:760px' }, head(title, note, back), body, foot && h('div.savebar', null, foot), h('div', { style: 'height:20px' }));
 function importPage(r) {
   const page = h('div.page.tone.safe'); let job = null, ctl = new AbortController(), busy = true, draw = () => {}; const into = {}, opt = { sounds: true, settings: true, study: true, replace: false };
-  const fail = e => { busy = false; if (e.name === 'AbortError') return; fill(page, frame(t('xIn'), r.file?.name || '', h('p', { style: 'padding:40px 8px;line-height:1.6', role: 'alert' }, t({ newer: 'kNewer', full: 'xFull', none: 'xNone', empty: 'xVoid', locked: 'nLock' }[e.kind] || (/太大|allocation|out of memory/i.test(e.message) ? 'xBig' : 'xBad'))), wide(t('wFile'), () => chooseFile('', f => { r.file = f; run(); }), { go: true }))); };
-  async function run() { ctl = new AbortController(); busy = true; const g = going(t('xReading'), () => { ctl.abort(); back(); }); fill(page, frame(t('xIn'), r.file?.name || '', g)); r.plain = false;
-    try { if (r.file && (r.kind === 2 || !r.kind && !r.book)) { const x = await Cases.read(r.file, r.kind === 2), me = ctl; if (me.signal.aborted) return; r.plain = !!x?.plain; if (x?.novel) { if (!x.novel.parts.some(p => p.lines.some(l => l.trim()))) throw Object.assign(new Error('empty'), { kind: 'empty' }); busy = false; return novel(x); } } job = await Pack.open(r.file ?? r.text, { book: r.book || '', lesson: r.lesson || '', traditional: /^zh-(TW|HK)$/.test(LANG), progress: g.at, signal: ctl.signal }); } catch (e) { return fail(e); } busy = false; if (job.checks) return replaceNav({ tab: 1, view: 'check', book: r.book || Store.books[0]?.name, checks: job.checks }, 0); show(); }
+  const fail = e => { busy = false; if (e.name === 'AbortError') return; fill(page, frame(t('xIn'), r.file?.name || '', h('div', null, h('p', { style: 'padding:40px 8px;line-height:1.6', role: 'alert' }, t({ newer: 'kNewer', full: 'xFull', none: 'xNone', empty: 'xVoid', locked: 'nLock' }[e.kind] || (/太大|allocation|out of memory/i.test(e.message) ? 'xBig' : 'xBad'))), e.kind === 'none' && asWhat(1)), wide(t('wFile'), () => chooseFile('', f => { r.file = f; r.kind = 0; run(); }), { go: true }))); };
+  async function run() { ctl = new AbortController(); busy = true; const g = going(t('xReading'), () => { ctl.abort(); back(); }); fill(page, frame(t('xIn'), r.file?.name || '', g)); if (r.kind !== 1) r.plain = false;
+    try { if (r.file && (r.kind === 2 || !r.kind && !r.book)) { const x = await Cases.read(r.file, r.kind === 2), me = ctl; if (me.signal.aborted) return; r.plain = !!x?.plain; r.tagged = x?.tagged; if (x?.novel) { if (!x.novel.parts.some(p => p.lines.some(l => l.trim()))) throw Object.assign(new Error('empty'), { kind: 'empty' }); busy = false; return novel(x); } } job = await Pack.open(r.file ?? r.text, { book: r.book || '', lesson: r.lesson || '', traditional: /^zh-(TW|HK)$/.test(LANG), progress: g.at, signal: ctl.signal }); }
+    // 什么都没认出来的纯文字，就当电子书
+    catch (e) { if (e.kind === 'none' && r.plain && !r.kind && !r.tagged) { r.kind = 2; return run(); } return fail(e); } busy = false; if (job.checks) return replaceNav({ tab: 1, view: 'check', book: r.book || Store.books[0]?.name, checks: job.checks }, 0); show(); }
   // 换成当作电子书或学习内容，重新读一遍
   const asWhat = now => r.plain && group('', choice(t('nAs'), [[2, t('nBook')], [1, t('nStudy')]], now, k => { r.kind = k; run(); }));
   function novel(x) {
