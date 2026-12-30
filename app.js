@@ -2531,7 +2531,7 @@ const Zip = (() => {
       if (count === 0xffff || size === 0xffffffff || at === 0xffffffff) { if (p < 20 || v.getUint32(p - 20, true) !== 0x07064b50) throw fail('zip64'); const q = big(v, p - 12), h = await part(f, q, q + 56); if (h.length < 56 || view(h).getUint32(0, true) !== 0x06064b50) throw fail('zip64'); count = big(view(h), 32); size = big(view(h), 40); at = big(view(h), 48); }
       if (at + size > n) throw fail('目录'); const d = await part(f, at, at + size), dv = view(d), l = []; let i = 0;
       while (l.length < count) {
-        if (i + 46 > d.length || dv.getUint32(i, true) !== 0x02014b50) throw fail('目录'); const a = dv.getUint16(i + 28, true), x = dv.getUint16(i + 30, true), c = dv.getUint16(i + 32, true), e = { name: td.decode(d.subarray(i + 46, i + 46 + a)), flags: dv.getUint16(i + 8, true), method: dv.getUint16(i + 10, true), crc: dv.getUint32(i + 16, true), packed: dv.getUint32(i + 20, true), size: dv.getUint32(i + 24, true), at: dv.getUint32(i + 42, true) };
+        if (i + 46 > d.length || dv.getUint32(i, true) !== 0x02014b50) throw fail('目录'); const a = dv.getUint16(i + 28, true), x = dv.getUint16(i + 30, true), c = dv.getUint16(i + 32, true), e = { name: td.decode(d.subarray(i + 46, i + 46 + a)), raw: d.subarray(i + 46, i + 46 + a), flags: dv.getUint16(i + 8, true), method: dv.getUint16(i + 10, true), crc: dv.getUint32(i + 16, true), packed: dv.getUint32(i + 20, true), size: dv.getUint32(i + 24, true), at: dv.getUint32(i + 42, true) };
         for (let q = i + 46 + a, z = q + x; q + 4 <= z;) { const id = dv.getUint16(q, true), len = dv.getUint16(q + 2, true); let w = q + 4; if (id === 1) for (const k of ['size', 'packed', 'at']) if (e[k] === 0xffffffff && w + 8 <= z) { e[k] = big(dv, w); w += 8; } q += 4 + len; }
         i += 46 + a + x + c; l.push(e); if (!(l.length & 1023)) await Core.pause();
       }
@@ -2540,7 +2540,7 @@ const Zip = (() => {
     has(n) { return this.by.has(n); } get(n) { return this.by.get(n) || null; } get names() { return this.entries.map(e => e.name); }
     // 取出一个文件，内容和装进去时不一样就报错
     async bytes(n) {
-      const e = this.get(n); if (!e) throw fail('没有 ' + n); if (e.flags & 1) throw fail('有密码'); if (e.size > LIMIT) throw fail('太大'); const guess = 30 + n.length * 3 + AHEAD; let b = await part(this.f, e.at, e.at + guess + e.packed); const v = view(b); if (b.length < 30 || v.getUint32(0, true) !== 0x04034b50) throw fail('文件头');
+      const e = typeof n === 'string' ? this.get(n) : n; if (!e) throw fail('没有 ' + n); if (e.flags & 1) throw fail('有密码'); if (e.size > LIMIT) throw fail('太大'); const guess = 30 + e.raw.length + AHEAD; let b = await part(this.f, e.at, e.at + guess + e.packed); const v = view(b); if (b.length < 30 || v.getUint32(0, true) !== 0x04034b50) throw fail('文件头');
       const s = 30 + v.getUint16(26, true) + v.getUint16(28, true); b = s + e.packed <= b.length ? b.subarray(s, s + e.packed) : await part(this.f, e.at + s, e.at + s + e.packed); if (b.length !== e.packed) throw fail('不完整');
       if (e.method === 8) { try { b = await inflate(b, e.size); } catch (_) { throw fail('解压'); } } else if (e.method) throw fail('压缩方式'); if (b.length !== e.size || Core.crc(b) !== e.crc) throw fail('内容损坏'); return b;
     }
@@ -2562,6 +2562,23 @@ const Zip = (() => {
     }
   }
   Zip.Writer = Writer; return Zip;
+})();
+
+// 普通压缩包：里面装着一个或几个能导入的文件。自有格式、EPUB、Anki 牌组本身也是 zip，不算。做法与 core 的 Archive.kt 相同
+const Archive = (() => {
+  const GOOD = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'html', 'htm', 'xhtml', 'fb2', 'epub', 'ebk', 'apkg', 'colpkg', 'kanahajiki']), OWN = ['content.json', 'META-INF/container.xml', '[Content_Types].xml', 'collection.anki21b', 'collection.anki21', 'collection.anki2'], fail = k => Object.assign(new Error('zip: ' + k), { kind: k }), last = s => s.slice(s.lastIndexOf('/') + 1), ext = s => (/\.([^.]*)$/.exec(s)?.[1] || '').toLowerCase();
+  const order = s => s.toLowerCase().replace(/\d+/g, x => x.padStart(12, '0')), bare = s => s.replace(/\.[^.]*$/, '').replace(/ ?\(\d+\)$/, '');
+  // 不是普通压缩包时返回空，照原来的办法读
+  async function open(f) {
+    const b = new Uint8Array(await f.slice(0, 2).arrayBuffer()); if (b[0] !== 0x50 || b[1] !== 0x4B) return null; let z; try { z = await Zip.open(f); } catch (_) { return null; } if (OWN.some(n => z.has(n))) return null;
+    // 没注明是 UTF-8 的文件名放在一起认编码，一个名字太短认不准
+    const old = z.entries.filter(e => !(e.flags & 0x800)), names = Novels.decode(new Uint8Array(await new Blob(old.flatMap(e => [e.raw, new Uint8Array([10])])).arrayBuffer())).split('\n'), named = new Map(old.map((e, i) => [e, names[i] ?? '']));
+    const all = z.entries.map(e => [e, (named.get(e) ?? e.name).replace(/\\/g, '/')]).filter(([, s]) => !s.endsWith('/') && !s.split('/').some(x => x.startsWith('.') || x === '__MACOSX') && !['thumbs.db', 'desktop.ini'].includes(last(s).toLowerCase())), good = all.filter(x => GOOD.has(ext(last(x[1]))));
+    if (!good.length) { if (ext(f.name || '') === 'zip') throw fail('zipnone'); return null; } if (good.some(x => x[0].flags & 1)) throw fail('ziplock');
+    good.sort((a, b) => { const x = order(a[1]), y = order(b[1]); return x < y ? -1 : x > y ? 1 : 0; });
+    return { items: good.map(([e, s]) => ({ name: last(s), title: bare(last(s)), folder: last(s.slice(0, Math.max(0, s.lastIndexOf('/')))) || '', file: async () => new File([await z.bytes(e)], last(s)) })), skipped: all.filter(x => !good.includes(x)).map(x => last(x[1])), name: bare(f.name || '') };
+  }
+  return { open };
 })();
 
 const Pack = (() => {
@@ -2628,7 +2645,7 @@ const Pack = (() => {
   async function importRecords(f) { const b = Backup.read(await f.text().catch(() => '')); if (!b.doc) return b.state; await Store.adopt([Backup.brought(b.doc, Store.doc.clearedAt || 0)]); return 'ok'; }
   return { Job, open, export: run, fileName, exportRecords, importRecords };
 })();
-if (typeof module !== 'undefined') { module.exports = Pack; Object.assign(globalThis, { Zip, Pack }); }
+if (typeof module !== 'undefined') { module.exports = Pack; Object.assign(globalThis, { Zip, Archive, Pack }); }
 
 // 数据：书、录音、学习记录、设置。与 App 的 Vocab.kt、Game.kt 的记录部分、Sounds.kt、Cloud.kt 的 Settings 和 Extras 对应；改一边要同时改另一边。接口见 API.md。
 // 内存里是和备份文件相同的文档 doc，里面的每一项都当成不会改的来用，改就换新的。IndexedDB 里一项存一条，只写改过的，几个标签页同时开着也不会互相盖掉。
@@ -3268,7 +3285,7 @@ const Novels = (() => {
   // ---- 是不是电子书
   const STUDY = /^\s*@(book|words|phrases|article|grammar|title|unit|check)\b/m;
   const study = s => STUDY.test(s.slice(0, 20000));
-  function likely(s) { if (study(s)) return false; const l = s.slice(0, 60000).split('\n').filter(x => x.trim()); if (l.filter(x => x.includes('|') || x.includes('\t')).length * 5 > l.length) return false; return s.length > 12000 || s.length > 3000 && split(lines(s)).length > 2; }
+  function likely(s) { if (study(s)) return false; if (s.slice(-3000).includes('底本：') && /《[ぁ-んァ-ヶー]+》|［＃|青空文庫/.test(s) || /^\*\*\* ?START OF /m.test(s.slice(0, 6000))) return true; const l = s.slice(0, 60000).split('\n').filter(x => x.trim()); if (l.filter(x => x.includes('|') || x.includes('\t')).length * 5 > l.length) return false; return s.length > 12000 || s.length > 3000 && split(lines(s)).length > 2; }
 
   // ---- 编码
   const COMMON = new Set('的一是不了在人有我他這個个們们中来來上大为為和国國地到以说說时時要就出会會也你对對生能而子那得着下自之年过過发發後后作里裡道行所然家事成方多经經么麼去法学學如都同现現当當没沒动動面起看定天分还還进進好小部其些主样樣理心她本前开開但因只从從想实實日意无無力它与與长長把机機第手头頭文见見被什二等话話回老给給世位次门門声聲走女四神何安少才目太再做白光住死今あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんがぎぐげござじずぜぞだでどばびぶべぼっゃゅょアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン。，、「」');
@@ -3280,24 +3297,35 @@ const Novels = (() => {
   }
 
   // ---- 纯文字
-  const NUM = '[0-9０-９零〇一二两兩三四五六七八九十百千壱弐参]', OPEN = '[\\s　:：.．、,，\\-—–―·・|｜/【〔\\[(（「『《<＜]';
+  const NUM = '[0-9０-９零〇○◯一二两兩三四五六七八九十百千壱弐参]', OPEN = '[\\s　:：.．、,，\\-—–―·・|｜/【〔\\[(（「『《<＜]';
   const CHAPTER = new RegExp(`^(?:[^\\s　]{0,8}[\\s　]+)?第[\\s　]*${NUM}{1,8}[\\s　]*[章回话話节節幕夜集卷巻部篇編冊册](?:[\\s　]*第[\\s　]*${NUM}{1,8}[\\s　]*[章回话話节節])?(.*)$`);
-  const WESTERN = /^(?:chapter|part|book|volume|episode|act|section|kapitel|chapitre|cap[ií]tulo|teil|partie|глава|часть)[\s.]+(?:[0-9]{1,4}|[ivxlc]{1,7}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty(?:[- ]\w+)?|thirty(?:[- ]\w+)?)\b(.*)$/i;
+  const WESTERN = /^(?:chapter|part|book|volume|episode|act|section|kapitel|chapitre|cap[ií]tulo|teil|partie|глава|часть)[\s.]+(?:[0-9]{1,4}|[ivxlc]{1,7}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty(?:[- ]\w+)?|thirty(?:[- ]\w+)?|premier|premi[eè]re|primer[oa]?|primeiro)\b(.*)$/i;
   const KOREAN = /^(?:제[\s]*)?[0-9]{1,4}[\s]*[장화부편](?![가-힣])(.*)$/;
-  const NAMED = new RegExp(`^(?:序章|序幕|序言|序|自序|楔子|引子|引言|前言|正文|尾声|尾聲|终章|終章|最终章|最終章|大结局|大結局|后记|後記|番外|外传|外傳|间章|間章|幕间|幕間|附录|附錄|はじめに|まえがき|あとがき|おわりに|プロローグ|エピローグ|prologue|epilogue|preface|foreword|introduction|afterword|interlude|프롤로그|에필로그)(?:${NUM}{1,4}|(?:${OPEN}.*))?$`, 'i');
+  const NAMED = new RegExp(`^(?:序章|序幕|序言|序|自序|楔子|引子|引言|前言|正文|尾声|尾聲|终章|終章|最终章|最終章|大结局|大結局|后记|後記|番外|外传|外傳|间章|間章|幕间|幕間|附录|附錄|はじめに|まえがき|あとがき|おわりに|プロローグ|エピローグ|prologue|epilogue|preface|foreword|introduction|afterword|interlude|(?:premi[eè]re|deuxi[eè]me|seconde|troisi[eè]me|quatri[eè]me|cinqui[eè]me|erster|zweiter|dritter|vierter|primera|segunda|tercera|cuarta|primeira|terceira|quarta|первая|вторая|третья|четв[её]ртая|пятая) (?:partie|teil|parte|часть)|프롤로그|에필로그)(?:${NUM}{1,4}|(?:${OPEN}.*))?$`, 'i');
   const COUNTED = new RegExp(`^[（(【\\[]?(${NUM}{1,6})[）)】\\]]?(?:[\\s　]*[、.．:：\\-—][\\s　]*|[\\s　]+|$)(.{0,30})$`), STOP = /[。；;，,]$|。./, OPENS = new RegExp('^' + OPEN);
-  const DIGITS = { ...Object.fromEntries([...'零一二三四五六七八九'].map((c, i) => [c, i])), '〇': 0, '两': 2, '兩': 2, '壱': 1, '弐': 2, '参': 3 };
+  const DIGITS = { ...Object.fromEntries([...'零一二三四五六七八九'].map((c, i) => [c, i])), '〇': 0, '○': 0, '◯': 0, '两': 2, '兩': 2, '壱': 1, '弐': 2, '参': 3 };
   function number(s) { let all = 0, now = 0, flat = true; for (const c of s) { const d = c >= '0' && c <= '9' ? +c : c >= '０' && c <= '９' ? c.charCodeAt(0) - 0xFF10 : DIGITS[c]; if (d !== undefined) now = now * 10 + d; else { flat = false; all += (now || 1) * (c === '十' ? 10 : c === '百' ? 100 : 1000); now = 0; } } return flat ? now : all + now; }
-  function heading(s) { if (s.length > 50) return false; if (NAMED.test(s)) return true; const m = CHAPTER.exec(s) || WESTERN.exec(s) || KOREAN.exec(s); if (!m) return false; const rest = m[1]; if (!rest.trim()) return true; if (STOP.test(rest)) return false; return OPENS.test(rest) || rest.length <= 16 && !'的里裡中是在就才又也和与與，。、のはがをにでともへまや'.includes(rest[0]); }
+  // 西文章名常常很长，还会折成几行：“Capítulo II. Que trata de…”。号码后面有句点或冒号才算
+  const LONG = /^[A-ZÀ-ÞА-ЯЁ][A-Za-zÀ-ÿА-яЁё]+\s+(?:[0-9]{1,4}|[ivxlcIVXLC]{1,7}|[A-Za-z]+)\s*[.:—–-]\s*["“‘«¿¡—]*[A-ZÀ-ÞА-ЯЁ]/;
+  const ROMAN = /^([IVXLC]{1,7})\.?$/, roman = s => { let n = 0, was = 0; for (const c of [...s].reverse()) { const d = { I: 1, V: 5, X: 10, L: 50, C: 100 }[c]; n += d < was ? -d : d; was = Math.max(was, d); } return n; };
+  function heading(s) { if (s.length > 50) return s.length <= 300 && WESTERN.test(s) && LONG.test(s); if (NAMED.test(s)) return true; const m = CHAPTER.exec(s) || WESTERN.exec(s) || KOREAN.exec(s); if (!m) return false; const rest = m[1]; if (!rest.trim()) return true; if (STOP.test(rest)) return false; return OPENS.test(rest) || rest.length <= 16 && !'的里裡中是在就才又也和与與，。、のはがをにでともへまや'.includes(rest[0]); }
+  // “第4章 ：“大恩不言谢。””：标题里带句号，光看这一行分不清是不是正文，要看编号接不接得上
+  const SPOKEN = new RegExp(`^第[\\s　]*(${NUM}{1,8})[\\s　]*[章回话話节節](?:[\\s　]*[：:]|[\\s　])[\\s　]*[^\\s　].*$`), spoken = s => { const m = s.length > 50 ? null : SPOKEN.exec(s); return m ? number(m[1]) : null; };
   const ENDS = '。！？!?…」』”"’）)】》：:；;.—～~';
   function lines(s0) {
-    const raw = s0.replace(/\0/g, '').split(/[\n\r\u2028\u2029\u0085]/), l = raw.map(strip).filter(Boolean); if (!l.length) return l;
+    const raw = s0.replace(/\0/g, '').split(/\r\n|[\n\r\u2028\u2029\u0085]/), l = raw.map(strip).filter(Boolean); if (!l.length) return l;
     if (l.some(x => x.length > 3000)) return l.flatMap(x => x.length > 3000 ? loosen(x) : [x]);
+    // 西文按空行分段：段里的行都接起来，折成两行的章名也接上；诗句那样的短行不接
+    const apart = []; { let gap = false; for (const x of raw) if (strip(x)) { apart.push(gap); gap = false; } else gap = true; } const some = l.slice(0, 2000), gaps = apart.filter(Boolean).length;
+    if (l.length > 60 && some.filter(x => /^[\x00-\u052F\u2000-\u206F]/.test(x)).length * 10 > some.length * 9 && gaps * 40 > l.length && gaps * 4 < l.length * 3) {
+      const inner = l.filter((_, i) => i + 1 < l.length && !apart[i + 1]).map(x => x.length).sort((a, b) => a - b), W = inner[Math.floor(inner.length * .9)] || 0, near = x => x.length * 10 >= W * 7;
+      if (W >= 45 && W <= 100 && inner.filter(n => n * 10 >= W * 7).length * 10 >= inner.length * 6) { const out = []; l.forEach((x, i) => { const before = l[i - 1], last = out.at(-1); if (!i || apart[i] || heading(x) || ROMAN.test(x) || ROMAN.test(before) || !near(before) && !heading(before)) out.push(x); else out[out.length - 1] = last.endsWith('-') ? last.slice(0, -1) + x : last + ' ' + x; }); return out; }
+    }
     const cut = l.filter(x => x.length >= 20 && !ENDS.includes(x.at(-1))), by = new Map(); for (const x of cut) by.set(x.length, (by.get(x.length) || 0) + 1); let wide = 0, most = 0; for (const [k, n] of by) if (n > most) { most = n; wide = k; } if (!wide) return l;
     const full = x => x.length >= wide - 3 && x.length <= wide + 3 || wide > 50 && x.length >= Math.floor(wide * 4 / 5) && x.length <= wide + 6;
     if (l.length < 20 || cut.filter(full).length * 10 < cut.length * 7 || cut.length * 10 < l.length * 4) return l;
     const out = [], firsts = raw.filter(x => x.trim()).map(x => ' 　\t'.includes(x[0])), n = firsts.filter(Boolean).length, spaced = n >= Math.floor(l.length / 40) + 1 && n <= Math.floor(l.length * 3 / 4);
-    l.forEach((x, i) => { const last = out.at(-1), before = l[i - 1]; if (last === undefined || !full(before) || spaced && firsts[i] || !spaced && ENDS.includes(before.at(-1)) || heading(x) || heading(before)) out.push(x); else if (last.charCodeAt(last.length - 1) < 0x250 && x.charCodeAt(0) < 0x250) out[out.length - 1] = last.endsWith('-') ? last.slice(0, -1) + x : last + ' ' + x; else out[out.length - 1] = last + x; });
+    l.forEach((x, i) => { const last = out.at(-1), before = l[i - 1]; if (last === undefined || !full(before) || spaced && firsts[i] || !spaced && ENDS.includes(before.at(-1)) || heading(x) || heading(before) || spoken(x) !== null || spoken(before) !== null) out.push(x); else if (last.charCodeAt(last.length - 1) < 0x250 && x.charCodeAt(0) < 0x250) out[out.length - 1] = last.endsWith('-') ? last.slice(0, -1) + x : last + ' ' + x; else out[out.length - 1] = last + x; });
     return out;
   }
   const GLUED = new RegExp(`([。！？!?…」』”"）)\\s　])(?=第[\\s　]*${NUM}{1,8}[\\s　]*[章回话話节節卷巻][\\s　:：])`, 'g'), LEAD = new RegExp(`^第[\\s　]*${NUM}{1,8}[\\s　]*.[\\s　:：]+[^\\s　。！？!?]{0,30}(?=[\\s　])`);
@@ -3308,18 +3336,28 @@ const Novels = (() => {
   function split(l) {
     let at = l.map((_, i) => i).filter(i => !l[i].startsWith(IMG) && heading(plain(l[i])));
     if (at.filter(i => !NAMED.test(plain(l[i]))).length < 2) { const c = counted(l); if (c.length > 2) at = [...new Set([...at, ...c])].sort((a, b) => a - b); }
-    const FIRST = new RegExp(NUM + '+'), key = i => plain(l[i]).replace(/[\s　…·.．]/g, '').replace(/[0-9０-９]+$/, '') + '\n' + (FIRST.exec(plain(l[i]))?.[0] ?? ''), last = new Map(at.map(i => [key(i), i])), set = new Set(at), skip = new Set();
+    // 带句号的标题：编号接着前一章，或者正好在后一章前面，才算
+    const sure = new Set(at), all = l.map((x, i) => [i, x.startsWith(IMG) ? null : spoken(plain(x))]).filter(x => x[1] !== null); if (all.some(x => !sure.has(x[0]))) { let now = 0; const more = []; all.forEach(([i, n], k) => { if (sure.has(i)) now = n; else if (n === 1 || n > now && (n <= now + 5 || all[k + 1]?.[1] === n + 1)) { more.push(i); now = n; } }); at = [...at, ...more].sort((a, b) => a - b); }
+    // 开头的目录：一连串标题挨在一起，号码后面又都出现过，整串去掉。正文里的标题只有号码时，用目录里的全名
+    const sign = i => /^(?:.{0,12}?(?:第[^章回话話节節]{1,10}.|[a-zà-ÿа-яё]+\s+(?:[0-9]+|[ivxlc]+)(?![a-zà-ÿ]))|[IVXLC]+(?=\.?$))/iu.exec(plain(l[i]))?.[0].toLowerCase().replace(/[\s　]+/g, ' ') ?? plain(l[i]).toLowerCase(), full = new Map(), gone = new Set();
+    for (let a = 0; a < at.length;) { let b = a; const met = new Set([sign(at[a])]); while (b + 1 < at.length && at[b + 1] === at[b] + 1 && !met.has(sign(at[b + 1]))) met.add(sign(at[++b])); if ((b - a >= 3 || gone.has(at[a] - 1)) && a < at.length / 2) { const rest = new Set(at.slice(b + 1).map(sign)), run = at.slice(a, b + 1), back = run.filter(i => rest.has(sign(i))); if (back.length * 5 >= run.length * 4) for (const i of run) { gone.add(i); full.set(sign(i), plain(l[i])); } } a = b + 1; }
+    if (gone.size) at = at.filter(i => !gone.has(i));
+    const FIRST = new RegExp(NUM + '+'), key = i => plain(l[i]).replace(/[\s　…·.．]/g, '').replace(/[0-9０-９]+$/, '') + '\n' + (FIRST.exec(plain(l[i]))?.[0] ?? ''), last = new Map(at.map(i => [key(i), i])), set = new Set(at), skip = new Set(gone);
     const keep = at.filter((i, n) => { if (!set.has(i + 1) || n === at.length - 1) return true; if (key(i) === key(i + 1)) { skip.add(i); return false; } return last.get(key(i)) <= i; });
     if (!keep.length || keep.length === 1 && l.length > 400) return pieces(l);
     const out = [], head = l.slice(0, keep[0]).filter((x, i) => !skip.has(i) && !set.has(i) && !(set.has(i + 1) && i + 1 !== keep[0] && TOC.test(plain(x)))); if (head.length) out.push(Part('', head));
-    keep.forEach((i, n) => out.push(Part(plain(l[i]).replace(/[\s　]+/g, ' '), l.slice(i + 1, keep[n + 1] ?? l.length).filter((_, k) => !skip.has(i + 1 + k))))); return out;
+    keep.forEach((i, n) => out.push(Part((s => { const f = full.get(sign(i)); return f && f.length > s.length && s.length - sign(i).length < 3 ? f : s; })(plain(l[i])).replace(/[\s　]+/g, ' '), l.slice(i + 1, keep[n + 1] ?? l.length).filter((_, k) => !skip.has(i + 1 + k))))); return out;
   }
-  function counted(l) { const out = []; let next = 1; l.forEach((s, i) => { if (s.length > 38) return; const m = COUNTED.exec(plain(s)); if (!m || STOP.test(m[2])) return; const n = number(m[1]); if (n === next) { out.push(i); next++; } else if (n === 1 && next > 2 && i - out.at(-1) > 3) { out.push(i); next = 2; } }); return out.length > 2 && Math.floor(l.reduce((n, x) => n + x.length, 0) / out.length) > 400 ? out : []; }
+  function counted(l) { const out = []; let next = 1; l.forEach((s, i) => { if (s.length > 38) return; const p = plain(s), q = ROMAN.exec(p), m = q || COUNTED.exec(p); if (!m || !q && STOP.test(m[2])) return; const n = q ? roman(m[1]) : number(m[1]); if (n === next) { out.push(i); next++; } else if (n === 1 && next > 2 && (q || i - out.at(-1) > 3)) { out.push(i); next = 2; } }); return out.length > 2 && Math.floor(l.reduce((n, x) => n + x.length, 0) / out.length) > 400 ? out : []; }
   function pieces(l) { const out = []; let now = [], n = 0; for (const s of l) { now.push(s); n += s.length; if (n >= PIECE) { out.push(Part('', now)); now = []; n = 0; } } if (now.length) if (n < PIECE / 4 && out.length) out[out.length - 1] = Part('', [...out.at(-1).lines, ...now]); else out.push(Part('', now)); return out; }
 
   const Novel = (title, author, parts, images = new Map(), cover = '') => ({ title, author, parts, images, cover });
   function text(s, name) {
-    if (!s.includes('［＃') && !/[一-龥々]《[ぁ-んァ-ヶー]+》/.test(s.slice(0, 100000))) return Novel(name, '', split(lines(s)));
+    if (!s.includes('［＃') && !/[一-龥々]《[ぁ-んァ-ヶー]+》/.test(s.slice(0, 100000))) {
+      // 古登堡计划的文件：书名和作者写在最前面，正文夹在两行 *** 中间
+      const a = /^\*\*\* ?START OF [^\n]*\*\*\*\s*$/m.exec(s), z = a && /^\*\*\* ?END OF [^\n]*\*\*\*\s*$/m.exec(s); if (a && z && a.index < 6000 && z.index > a.index) { const top = s.slice(0, a.index), get = k => new RegExp(`^${k}: *(.+)$`, 'm').exec(top)?.[1].trim() || ''; return Novel(get('Title') || name, get('Author'), split(lines(s.slice(a.index + a[0].length, z.index)))); }
+      return Novel(name, '', split(lines(s)));
+    }
     let l = s.split('\n').map(x => x.replace(/\r+$/, '')); const e = l.findIndex(x => !x.trim()), first = l.slice(0, e < 0 ? l.length : e), rule = l.map((_, i) => i).filter(i => /^-{20,}$/.test(l[i].trim())), own = first.length >= 2 && first.length <= 5 && first.every(x => x.length < 50) && (s.includes('底本') || rule.length > 1);
     l = rule.length > 1 && rule[0] < 30 ? l.slice(rule[1] + 1) : own ? l.slice(first.length) : l;
     const body = lines(l.map(x => { const y = x.replace(/［＃[^］]*］/g, '').replace(/｜([^《｜]+)《([^》]+)》/g, `${R0}$1${R1}$2${R2}`).replace(/([一-龥々〆ヶ〇]+)《([ぁ-んァ-ヶー・]+)》/g, `${R0}$1${R1}$2${R2}`); return x.includes('見出し') && x.includes('［＃') && y.trim() ? SUB + strip(y) : y; }).join('\n'));
@@ -3368,6 +3406,18 @@ const Novels = (() => {
     return out.flatMap(p => { if (size(p) < 60000) return [p]; const s = split(bare(p.lines)); return s.length < 3 ? [p] : s.map((x, i) => i === 0 && !x.title ? Part(p.title, x.lines) : x); }).filter(p => p.title || p.lines.length);
   }
   function web(s, name) { const fb = s.slice(0, 2000).includes('<FictionBook'), heads = [], l = html(s, { heads }), tag = k => { const m = new RegExp(`<${k}\\b[^>]*>([^]*?)</${k}>`, 'i').exec(s); return m ? html(m[1]).map(plain).join(' ') : ''; }; return Novel(tag(fb ? 'book-title' : 'title') || name, fb ? tag('author') : '', cut(l, [], heads)); }
+  // ---- エキスパンドブック（.ebk），青空文库早年用的格式。一块接一块：长度 4、内容长度 4、种类 4、编号 4，再是内容；文字是 Shift_JIS，0x11 开头的是排版记号
+  const four = (b, p) => String.fromCharCode(...b.subarray(p, p + 4)), expanded = b => b.length > 600 && four(b, 8) === 'book', trims = s => s.replace(/^[ 　]+|[ 　]+$/g, '');
+  const leads = s => s.replaceAll('\x12', '').replace(/\x11R([^\x14]*)\x14r([^\x11]*)\x11r/g, (_, k, y) => { const r = trims(y); return !k.trim() || !r ? k : R0 + k + R1 + r + R2; }).split(/\r\n|[\r\n\x0C]/).map(x => { const y = trims(x.replace(/\x14[^\x11\x14]*/g, '').replace(/\x11(<[^>]*>|[A-Za-z])/g, '').replace(/[\x00-\x1F]/g, '').replace(/[\uE000-\uF8FF]/g, '〓')); return y && /\x11<H[1-9]\s*>/.test(x) ? SUB + y : y; }).filter(Boolean);
+  function ebk(b, name) {
+    const v = new DataView(b.buffer, b.byteOffset, b.length), sj = new TextDecoder('shift_jis'), texts = [], str = (p, to) => { let e = p; while (e < to && b[e]) e++; return sj.decode(b.subarray(p, e)); }, short = p => b[p] >= 1 && b[p] <= 63 ? trims(str(p + 1, p + 1 + b[p])) : '';
+    for (let i = 0; i + 16 <= b.length;) { const a = v.getUint32(i), n = v.getUint32(i + 4); if (a < 16 || n < 4 || n > a || a > b.length - i) break; if (four(b, i + 8) === 'TEXT') texts.push(str(i + 16, Math.min(i + 8 + n, b.length))); i += a; }
+    const end = texts.find(x => x.includes('底本：')), title = short(92) || name, body = leads(texts.filter(x => x !== end).reduce((a, x) => x.length > a.length ? x : a, '')), heads = body.flatMap((x, i) => x.startsWith(SUB) ? [i] : []), parts = []; let up = '';
+    if (!heads.length) parts.push(...split(body)); else { if (heads[0] > 0) parts.push(Part('', body.slice(0, heads[0])));
+      // 书名单独占一页的不算一章；只有标题、没有正文的和下一章合在一起
+      heads.forEach((at, n) => { const h = plain(body[at]), l = body.slice(at + 1, heads[n + 1] ?? body.length); if (!l.length && n < heads.length - 1) { if (h !== title) up += h + ' '; } else { parts.push(Part(up + h, l)); up = ''; } }); }
+    if (end) parts.push(Part('奥付', leads(end))); return Novel(title, short(156), parts);
+  }
   const isWeb = (s, ext) => ['html', 'htm', 'xhtml', 'fb2'].includes(ext.toLowerCase()) || s.slice(0, 2000).includes('<FictionBook');
   // 查词典给一段日文标上读音，原来就有的不动。拿不准的读音前面加 ?，显示成浅色
   function read(s, dict) {
@@ -3375,7 +3425,7 @@ const Novels = (() => {
     const part = x => { if (!/[ぁ-ヺ]/.test(x) || /[(|｜\t]/.test(x)) return x; const r = Words.annotate(x, dict), y = r.text.replace(/([一-龠々〆0-9０-９]+)\(([ぁ-ゖー]+)\)/g, (m, k, z) => R0 + k + R1 + (r.check.some(c => c === m || c === k || c.length < k.length && k.includes(c)) ? '?' : '') + z + R2); return plain(y) === x ? y : x; };
     const head = s.startsWith(SUB) ? SUB : '', t = s.slice(head.length); let o = head, at = 0; for (const m of t.matchAll(/\uFDD0[^\uFDD1]*\uFDD1[^\uFDD2]*\uFDD2/g)) { o += part(t.slice(at, m.index)) + m[0]; at = m.index + m[0].length; } return o + part(t.slice(at));
   }
-  return { R0, R1, R2, IMG, SUB, plain, read, size, study, likely, decode, number, lines, split, text, html, epub, web, isWeb, unescape };
+  return { R0, R1, R2, IMG, SUB, plain, read, size, study, likely, decode, number, lines, split, text, html, epub, web, isWeb, expanded, ebk, unescape };
 })();
 if (typeof module !== 'undefined') Object.assign(globalThis, { Novels });
 
@@ -4649,7 +4699,7 @@ const Cases = (() => {
     async read(file, sure) {
       const ext = /\.([^.]+)$/.exec(file.name || '')?.[1].toLowerCase() || '', name = (file.name || '').replace(/\.[^.]+$/, '').replace(/ ?\(\d+\)$/, '') || t('nBook'), b2 = new Uint8Array(await file.slice(0, 2).arrayBuffer());
       if (b2[0] === 0x50 && b2[1] === 0x4B) { const z = await Zip.open(file); if (!z.has('META-INF/container.xml')) return null; return { novel: await Novels.epub({ names: z.names, size: n => z.get(n).size, read: n => z.bytes(n) }, name), zip: z }; }
-      if (['json', 'csv', 'tsv'].includes(ext) || file.size > 60e6) return null; const s = Novels.decode(new Uint8Array(await file.arrayBuffer())), web = Novels.isWeb(s, ext); if (web) return { novel: Novels.web(s, name) }; return { plain: true, tagged: Novels.study(s), novel: sure || Novels.likely(s) ? Novels.text(s, name) : null };
+      if (['json', 'csv', 'tsv'].includes(ext) || file.size > 60e6) return null; const raw = new Uint8Array(await file.arrayBuffer()); if (Novels.expanded(raw)) return { novel: Novels.ebk(raw, name) }; const s = Novels.decode(raw), web = Novels.isWeb(s, ext); if (web) return { novel: Novels.web(s, name) }; return { plain: true, tagged: Novels.study(s), novel: sure || Novels.likely(s) ? Novels.text(s, name) : null };
     },
     async put({ novel: n, zip }, title, tell, kind = 0) {
       const id = Date.now().toString(36), b = { id, title, author: n.author, names: n.parts.map(p => p.title), sizes: n.parts.map(Novels.size), cover: n.cover, time: Date.now() }, pics = [...(n.images || [])]; let i = 0; await load();
@@ -4727,7 +4777,7 @@ function novelPage(r) {
   // 从 site 那里重新排
   async function lay(way = 0) { dress();
     const me = ++job, i = site.part, l = await lines(i), s = await section(i, l); if (me !== job || dead) return s.free(); dress(); secs.forEach(drop); secs = [s]; box.append(s);
-    if (rolls()) { box.scrollTop = 0; await more(); if (me !== job || dead) return; const p = paraOf(s, site.para); if (site.para || site.char) box.scrollTop += (site.char ? place(p, site.char) : p.getBoundingClientRect()).top - box.getBoundingClientRect().top; }
+    if (rolls()) { box.scrollTop = 0; await more(); if (me !== job || dead) return; const p = site.para || site.char ? paraOf(s, site.para) : s; box.scrollTop += (site.char ? place(p, site.char) : p.getBoundingClientRect()).top - box.getBoundingClientRect().top; }
     else { W = box.clientWidth; s.style.columnWidth = W + 'px'; s.n = pages(s); leaf = site.char === Infinity ? s.n - 1 : site.para || site.char ? clamp(pageAt(s, place(paraOf(s, site.para), site.char).left), 0, s.n - 1) : 0; s.style.transform = `translateX(${-leaf * (W + GAP)}px)`; if (site.char === Infinity) site = siteNow(s); if (way && !still()) s.animate({ transform: [`translateX(${-(leaf - way) * (W + GAP)}px)`, `translateX(${-leaf * (W + GAP)}px)`] }, { duration: 220, easing: 'cubic-bezier(.3,.7,.2,1)' }); squeeze(s); }
     told(); lit();
   }
@@ -4797,12 +4847,12 @@ function novelPage(r) {
   }
   const off = Player.listen(() => { if (dead) return; lit(); draw(); });
   // ---- 标题、底栏、播放条和面板都和课页一个样
-  // 顶上的大字和下面的小字：“第三章”和“归途 · 书名”
-  const heads = i => { const n = partName(v, i); if (!v.names[i]) return [v.title, v.names.length > 1 ? n : v.author]; const m = /^第\s*[0-9０-９〇零一二三四五六七八九十百千两]{1,9}\s*[章回節节話话卷部集篇幕]/.exec(n)?.[0], rest = m && n.slice(m.length).replace(/^[ 　:：\-·、]+/, ''); return rest ? [m, `${rest} · ${v.title}`] : [n, n === v.title ? '' : v.title]; };
+  // 顶上：大字永远是书名，小字永远是章名；没有章名就空着，不拿别的来填
+  const heads = i => { const n = v.names.length > 1 ? partName(v, i) : v.names[i]; return [v.title, n && n !== v.title ? n : '']; };
   top.addEventListener('click', e => { if (e.target.closest('button')) return; if (panel) setPanel(0); else { bars = !bars; draw(); } });
   const foldAt = foldTab(page, () => draw()); let shown = ''; function draw() {
     if (dead) return; page.classList.toggle('rdon', bars); low.classList.toggle('gone', !bars && !panel); const marked = v.marks.find(m => m.part === site.part && m.para === site.para && m.char === site.char), [a, b] = heads(site.part);
-    const key = [a, b, !!marked].join('\n'); if (key !== shown) { shown = key; fill(top, h('div.l1', null, backKey(() => { panel = 0; back(); }), h('h1.cut.grow', null, lingo(a)), btn('ib', t('nMark'), async () => { const l = await lines(site.part); await Cases.mark(v, { ...site, text: Novels.plain(l[site.para] || '').slice(site.char, site.char + 60) || partName(v, site.part) }); draw(); }, icon(marked ? 'MarkOn' : 'Mark', 22, marked ? 'acc' : ''))), b && h('div.rest.cut', null, lingo(b))); }
+    const key = [a, b, !!marked].join('\n'); if (key !== shown) { shown = key; fill(top, h('div.l1', null, backKey(() => { panel = 0; back(); }), h('h1.cut.grow', null, lingo(a)), btn('ib', t('nMark'), async () => { const l = await lines(site.part); await Cases.mark(v, { ...site, text: Novels.plain(l[site.para] || '').slice(site.char, site.char + 60) || partName(v, site.part) }); draw(); }, icon(marked ? 'MarkOn' : 'Mark', 22, marked ? 'acc' : ''))), h('div.rest.cut', null, b ? lingo(b) : '\u00a0')); }
     drive(); tools(); whole(); play();
     // 左右翻页朗读时，播放条的位置空出来，不盖住字
     const keep = mine() && !folded() && !rolls(); if (keep !== kept) { kept = keep; page.classList.toggle('said', keep); if (secs.length) lay(); }
@@ -4850,8 +4900,8 @@ function novelPage(r) {
     const show = () => { const me = ++ver; if (tocTab) return fill(list, v.marks.length ? v.marks.map(m => item(m.text, partName(v, m.part), false, m)) : none(t('nMarkN'))); fill(list, v.names.map((n, i) => { const e = item(partName(v, i), '', i === site.part, { part: i }); if (!n) e.i = i; return e; })); const on = list.querySelector('.on'); if (on) list.scrollTop = on.offsetTop - list.offsetTop - 90;
       // 没有标题的章，用开头几个字当名字
       const io = new IntersectionObserver(l => l.forEach(async x => { if (!x.isIntersecting) return; io.unobserve(x.target); const l = await Cases.lines(v.id, x.target.i), s = l.map(Novels.plain).find(y => y.trim()) || ''; if (me === ver) x.target.firstChild.append(h('span', null, '  ' + s.slice(0, 24))); }), { root: list }); [...list.children].forEach(e => e.i !== undefined && io.observe(e)); };
-    let wait = 0; const f = field(t('wFind'), '', t('nFind'), s => { const me = ++ver, q = s.trim().toLowerCase(); clearTimeout(wait); if (!q) return show(); wait = setTimeout(async () => { const o = []; for (let i = 0; i < v.names.length && o.length < 200; i++) { const l = await Cases.lines(v.id, i); if (me !== ver) return; l.forEach((y, k) => { const x = Novels.plain(y), at = x.toLowerCase().indexOf(q); if (at >= 0 && o.length < 200) o.push([{ part: i, para: k, char: at }, x.slice(Math.max(0, at - 12), at + 48)]); }); } fill(list, o.length ? o.map(([x, s]) => item(s, partName(v, x.part), false, x)) : none(t('wFindN'))); }, 300); });
-    const find = ib('Search', t('wFind'), () => { seek = !seek; f.hidden = !seek; find.classList.toggle('acc', seek); const i = f.matches('input') ? f : f.querySelector('input,textarea'); if (seek) i.focus(); else if (i.value) { i.value = ''; show(); } }, 20); find.classList.toggle('acc', seek); f.hidden = !seek; e.append(h('div.row', { style: 'gap:8px' }, seg, find), f, list); return () => { show(); seg.show(tocTab); };
+    let wait = 0; const look = s => { const me = ++ver, q = s.trim().toLowerCase(); clearTimeout(wait); if (!q) return show(); wait = setTimeout(async () => { const o = []; for (let i = 0; i < v.names.length && o.length < 200; i++) { const l = await Cases.lines(v.id, i); if (me !== ver) return; l.forEach((y, k) => { const x = Novels.plain(y), at = x.toLowerCase().indexOf(q); if (at >= 0 && o.length < 200) o.push([{ part: i, para: k, char: at }, x.slice(Math.max(0, at - 12), at + 48)]); }); } fill(list, o.length ? o.map(([x, s]) => item(s, partName(v, x.part), false, x)) : none(t('wFindN'))); }, 300); }, i = h('input', { placeholder: t('nFind'), 'aria-label': t('wFind'), type: 'search', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search', oninput: () => { clear.hidden = !i.value; look(i.value); }, onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) i.blur(); } }), clear = btn('ib', t('wFindX'), () => { i.value = ''; clear.hidden = true; look(''); i.focus(); }, icon('Close', 16)), f = h('label.fbox', null, icon('Search', 19, 'dim'), i, clear); clear.hidden = true;
+    const find = ib('Search', t('wFind'), () => { seek = !seek; f.hidden = !seek; find.classList.toggle('acc', seek); if (seek) i.focus(); else if (i.value) { i.value = ''; clear.hidden = true; look(''); } }, 20); find.classList.toggle('acc', seek); f.hidden = !seek; e.append(h('div.row', { style: 'gap:8px' }, seg, find), f, list); return () => { show(); seg.show(tocTab); };
   }
   const fresh = !v.part && !v.para && !v.char; bars = rolls(); dress(); draw(); const ready = lay(); Cases.enter(v); if (v.kind === 1 && fresh && v.names.length > 2) setPanel(3);
   return { e: page, ready() { box.focus({ preventScroll: true }); }, opened: ready, resize: () => lay(),
@@ -4870,11 +4920,34 @@ const going = (s, stop) => { const since = performance.now(), wait = ms => new P
 const frame = (title, note, body, foot) => h('div.wrap', { style: 'max-width:760px' }, head(title, note, back), body, foot && h('div.savebar', null, foot), h('div', { style: 'height:20px' }));
 function importPage(r) {
   const page = h('div.page.tone.safe'); let job = null, ctl = new AbortController(), busy = true, draw = () => {}; const into = {}, opt = { sounds: true, settings: true, study: true, replace: false };
-  const fail = e => { busy = false; if (e.name === 'AbortError') return; fill(page, frame(t('xIn'), r.file?.name || '', h('div', null, h('p', { style: 'padding:40px 8px;line-height:1.6', role: 'alert' }, t({ newer: 'kNewer', full: 'xFull', none: 'xNone', empty: 'xVoid', locked: 'nLock' }[e.kind] || (/太大|allocation|out of memory/i.test(e.message) ? 'xBig' : 'xBad'))), e.kind === 'none' && asWhat(1)), wide(t('wFile'), () => chooseFile('', f => { r.file = f; r.kind = 0; run(); }), { go: true }))); };
+  const fail = e => { busy = false; if (e.name === 'AbortError') return; fill(page, frame(t('xIn'), r.file?.name || '', h('div', null, h('p', { style: 'padding:40px 8px;line-height:1.6', role: 'alert' }, t({ newer: 'kNewer', full: 'xFull', none: 'xNone', empty: 'xVoid', locked: 'nLock', ziplock: 'zLock', zipnone: 'zNone' }[e.kind] || (/太大|allocation|out of memory/i.test(e.message) ? 'xBig' : 'xBad'))), e.kind === 'none' && asWhat(1)), wide(t('wFile'), () => chooseFile('', f => { r.file = f; r.kind = 0; run(); }), { go: true }))); };
   async function run() { ctl = new AbortController(); busy = true; const g = going(t('xReading'), () => { ctl.abort(); back(); }); fill(page, frame(t('xIn'), r.file?.name || '', g)); if (r.kind !== 1) r.plain = false;
-    try { if (r.file && (r.kind === 2 || !r.kind && !r.book)) { const x = await Cases.read(r.file, r.kind === 2), me = ctl; if (me.signal.aborted) return; r.plain = !!x?.plain; r.tagged = x?.tagged; if (x?.novel) { if (!x.novel.parts.some(p => p.lines.some(l => l.trim()))) throw Object.assign(new Error('empty'), { kind: 'empty' }); busy = false; return novel(x); } } job = await Pack.open(r.file ?? r.text, { book: r.book || '', lesson: r.lesson || '', traditional: /^zh-(TW|HK)$/.test(LANG), progress: g.at, signal: ctl.signal }); }
+    try { if (r.file && !r.kind) { const me = ctl, a = await Archive.open(r.file); if (me.signal.aborted) return; if (a?.items.length === 1) r.file = await a.items[0].file(); else if (a) return await unbox(a, g, me.signal); } if (r.file && (r.kind === 2 || !r.kind && !r.book)) { const x = await Cases.read(r.file, r.kind === 2), me = ctl; if (me.signal.aborted) return; r.plain = !!x?.plain; r.tagged = x?.tagged; if (x?.novel) { if (!x.novel.parts.some(p => p.lines.some(l => l.trim()))) throw Object.assign(new Error('empty'), { kind: 'empty' }); busy = false; return novel(x); } } job = await Pack.open(r.file ?? r.text, { book: r.book || '', lesson: r.lesson || '', traditional: /^zh-(TW|HK)$/.test(LANG), progress: g.at, signal: ctl.signal }); }
     // 什么都没认出来的纯文字，就当电子书
     catch (e) { if (e.kind === 'none' && r.plain && !r.kind && !r.tagged) { r.kind = 2; return run(); } return fail(e); } busy = false; if (job.checks) return replaceNav({ tab: 1, view: 'check', book: r.book || Store.books[0]?.name, checks: job.checks }, 0); show(); }
+  // ---- 普通压缩包里有几个能导入的：先都认一遍，列出来让用户勾
+  async function look(x, a, signal) { const f = await x.file(); let c = null; if (!r.book) { c = await Cases.read(f, false); if (c?.novel) return c; }
+    try { const j = await Pack.open(f, { name: x.folder || a.name, book: r.book || '', lesson: r.lesson || x.title, traditional: /^zh-(TW|HK)$/.test(LANG), signal }); if (!j.pack?.parts.length) throw Object.assign(new Error('none'), { kind: 'none' }); return { job: j }; }
+    catch (e) { if (e.kind === 'none' && c?.plain && !c.tagged) return await Cases.read(f, true); throw e; } }
+  async function unbox(a, g, signal) {
+    const l = [], bad = [], stop = () => { if (signal.aborted) throw new DOMException('取消了', 'AbortError'); }; let i = 0;
+    for (const x of a.items) { stop(); g.at(i++ / a.items.length); try { const c = await look(x, a, signal), n = c.novel; if (n && !n.parts.some(p => p.lines.some(s => s.trim()))) throw new Error('empty'); l.push({ ...x, novel: !!n, note: n ? tf('nParts', { n: n.parts.length }) + ' · ' + tf('nChars', { n: n.parts.reduce((s, p) => s + Novels.size(p), 0) }) : partCount(c.job.pack.parts) }); } catch (e) { stop(); bad.push(x.name); } await Core.pause(); }
+    stop(); if (!l.length) throw Object.assign(new Error('zip'), { kind: 'zipnone' }); busy = false; bag(a, l, [...bad, ...a.skipped]);
+  }
+  function bag(a, l, skipped) {
+    const picks = new Set(l), kinds = h('div'), rows = [], tip = h('p.dim', { style: 'padding:12px 20px 0;font-size:calc(13*var(--s));line-height:1.6;white-space:pre-line' }), go = wide(t('xIn'), () => { const x = l.filter(f => picks.has(f)); if (x.length > 1) return pour(a, x); x[0].file().then(f => { r.file = f; run(); }, fail); }, { go: true });
+    const row = (name, note, on, act) => { const k = h('span'), e = h('button.press.set', { role: 'checkbox', onclick: () => { act(); paint(); } }, h('span.t', null, name, note && h('small', null, note)), k); rows.push(() => { k.innerHTML = tickHtml(on()); e.setAttribute('aria-checked', String(on())); }); return e; };
+    const paint = () => { rows.forEach(f => f()); go.disabled = !picks.size; const books = [...picks].some(f => f.novel); kinds.hidden = !books; tip.textContent = [t('zTip'), skipped.length && tf('zSkip', { n: skipped.length, l: someOf(skipped) }), books && t('nKeep')].filter(Boolean).join('\n'); };
+    kinds.append(group('', choice(t('nAs'), [[0, t('kNovel')], [1, t('kOther')]], r.sort || 0, k => r.sort = k))); const all = () => picks.size === l.length;
+    fill(page, frame(t('xIn'), r.file.name, h('div', null, group(t('xFound'), row(t('wPickAll'), '', all, () => { if (all()) picks.clear(); else l.forEach(f => picks.add(f)); }), l.map(f => row(f.name, f.note, () => picks.has(f), () => { picks.has(f) ? picks.delete(f) : picks.add(f); }))), kinds, tip), pair(wide(t('wCancel'), back), go))); paint();
+  }
+  // 把勾上的都放进去。书架上新放进来的排在最前，所以电子书倒着放，第一本才在最前面
+  async function pour(a, l) {
+    ctl = new AbortController(); busy = true; const signal = ctl.signal, g = going(t('xSaving'), () => ctl.abort()), bad = [], ids = [], all = [...l.filter(f => !f.novel), ...l.filter(f => f.novel).reverse()]; let i = 0, full = false, put = 0; fill(page, frame(t('xIn'), r.file.name, g));
+    for (const x of all) { if (signal.aborted) break; g.at(i++ / all.length); if (full) { bad.push(x.name); continue; } let c; try { c = await look(x, a, signal); if (c.novel) { await Cases.put(c, c.novel.title, null, r.sort || 0); put++; await new Promise(ok => setTimeout(ok, 2)); } else ids.push(...await c.job.confirm({ settings: false, signal })); } catch (e) { if (e.name === 'AbortError') break; full = e.kind === 'full' || e.name === 'QuotaExceededError'; bad.push(x.name); } finally { c?.job?.close?.(); } }
+    busy = false; if (!put && !ids.length) return signal.aborted ? page.isConnected && bag(a, l, a.skipped) : fail({ kind: full ? 'full' : 'bad', message: '' });
+    if (!signal.aborted) await g.done(t('xDone')); paintAll(); if (bad.length) toast(tf('zBad', { n: bad.length, l: someOf(bad) }), 6000); if (!page.isConnected) return; PREF.set('shelfKind', ids.length ? 0 : (r.sort || 0) + 1); home1(); const books = [...new Set(ids.map(id => Store.chapter(id)?.book).filter(Boolean))]; if (!put && books.length === 1) nav({ tab: 1, view: 'book', book: books[0] });
+  }
   // 换成当作电子书或学习内容，重新读一遍
   const asWhat = now => r.plain && group('', choice(t('nAs'), [[2, t('kNovel')], [3, t('kOther')], [1, t('nStudy')]], now, k => { r.sort = k === 3 ? 1 : 0; if (k === 1 || now === 1) { r.kind = k === 1 ? 1 : 2; run(); } }));
   function novel(x) {
