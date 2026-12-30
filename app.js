@@ -3617,26 +3617,25 @@ function blocks(root, items, draw, { size = 30, est = 44, cls = '' } = {}) {
   host.find = n => { const b = list[Math.floor(n / size)]; if (!b) return null; if (!b.on) paint(b); return b.e.children[n - b.from]; };
   return host;
 }
-// ---- 播放条收到屏幕右边：贴边的小按钮，左半边展开，右半边暂停、继续，外圈是念到哪里；往左划也能展开，上下拖可以挪开
+// ---- 播放条收到屏幕左边：只剩一个贴边的小箭头，点一下或往右划就展开，上下拖可以挪开
 const folded = () => PREF.get('wFold', false);
-const foldKey = redraw => btn('ib fold', t('pFold'), () => { PREF.set('wFold', true); redraw(); }, icon('Forth', 17));
+const foldKey = redraw => btn('ib fold', t('pFold'), () => { PREF.set('wFold', true); redraw(); }, icon('Back', 17));
 function foldTab(page, redraw) {
-  let e = null, on = null, go = () => {}; const open = () => { PREF.set('wFold', false); redraw(); };
-  return x => {
-    if (!x) { e?.remove(); e = null; return; } go = x.toggle; const lift = y => e.style.setProperty('--fy', y + 'px');
+  let e = null; const open = () => { PREF.set('wFold', false); redraw(); };
+  return show => {
+    if (!show) { e?.remove(); e = null; return; } const lift = y => e.style.setProperty('--fy', y + 'px');
     if (!e) {
-      const play = btn('ib ring', '', () => go()); e = h('div.pfold.lift', null, btn('ib', t('pOpen'), open, icon('Back', 18, 'dim')), play); on = null; page.append(e); lift(PREF.get('wFoldY', 0));
+      e = h('div.pfold.lift', null, btn('ib open', t('pOpen'), open, icon('Forth', 20))); page.append(e); lift(PREF.get('wFoldY', 0));
       let from = null, y = 0, moved = false; e.addEventListener('pointerdown', v => { if (v.button) return; from = [v.clientX, v.clientY, PREF.get('wFoldY', 0)]; moved = false; });
       e.addEventListener('pointermove', v => { if (!from) return; const dx = v.clientX - from[0], dy = v.clientY - from[1]; if (!moved && Math.hypot(dx, dy) < 8) return; if (!moved) { moved = true; y = from[2]; e.setPointerCapture(v.pointerId); } if (Math.abs(dy) > Math.abs(dx)) lift(y = clamp(from[2] - dy, 0, Math.max(0, page.clientHeight - 260))); });
-      const up = v => { if (!from) return; const dx = v.clientX - from[0], dy = v.clientY - from[1]; from = null; if (!moved) return; if (v.type === 'pointerup' && dx < -24 && -dx > Math.abs(dy)) open(); else PREF.set('wFoldY', y); }; e.addEventListener('pointerup', up); e.addEventListener('pointercancel', up);
+      const up = v => { if (!from) return; const dx = v.clientX - from[0], dy = v.clientY - from[1]; from = null; if (!moved) return; if (v.type === 'pointerup' && dx > 24 && dx > Math.abs(dy)) open(); else PREF.set('wFoldY', y); }; e.addEventListener('pointerup', up); e.addEventListener('pointercancel', up);
       e.addEventListener('click', v => { if (moved) { moved = false; v.stopPropagation(); v.preventDefault(); } }, true);
     }
-    const b = e.lastChild; if (on !== x.on) { on = x.on; fill(b, icon(on ? 'Pause' : 'Play', 20)); b.setAttribute('aria-label', t(on ? 'pPause' : 'pPlay')); } b.style.setProperty('--p', x.part * 100 + '%');
   };
 }
-// 按住播放条往右划，收到侧面
-function foldSwipe(e, redraw) { let from = null, dx = 0; e.addEventListener('pointerdown', v => { from = v.button || v.target.type === 'range' ? null : [v.clientX, v.clientY]; dx = 0; }); e.addEventListener('pointermove', v => { if (!from) return; const x = v.clientX - from[0]; if (!dx && (x < 10 || Math.abs(v.clientY - from[1]) > x)) return; if (!dx) e.setPointerCapture(v.pointerId); dx = Math.max(1, x); e.style.transform = `translateX(${dx}px)`; });
-  const up = v => { if (!from) return; from = null; if (!dx) return; if (v.type === 'pointerup' && dx > 48) { PREF.set('wFold', true); redraw(); } else e.style.transform = ''; }; e.addEventListener('pointerup', up); e.addEventListener('pointercancel', up); e.addEventListener('click', v => { if (dx) { dx = 0; v.stopPropagation(); v.preventDefault(); } }, true); return e; }
+// 按住播放条往左划，收到侧面
+function foldSwipe(e, redraw) { let from = null, dx = 0; e.addEventListener('pointerdown', v => { from = v.button || v.target.type === 'range' ? null : [v.clientX, v.clientY]; dx = 0; }); e.addEventListener('pointermove', v => { if (!from) return; const x = v.clientX - from[0]; if (!dx && (x > -10 || Math.abs(v.clientY - from[1]) > -x)) return; if (!dx) e.setPointerCapture(v.pointerId); dx = Math.min(-1, x); e.style.transform = `translateX(${dx}px)`; });
+  const up = v => { if (!from) return; from = null; if (!dx) return; if (v.type === 'pointerup' && dx < -48) { PREF.set('wFold', true); redraw(); } else e.style.transform = ''; }; e.addEventListener('pointerup', up); e.addEventListener('pointercancel', up); e.addEventListener('click', v => { if (dx) { dx = 0; v.stopPropagation(); v.preventDefault(); } }, true); return e; }
 
 // 图标，和安卓版 Theme.kt 里的同一套；24 格，圆头线条。[路径, 线宽, 是否填满]
 const ICONS = {
@@ -4452,9 +4451,9 @@ function lessonPage(r) {
   function playUi(flat) { const [id, clips] = Player.queue, mineP = Player.from === id && id, on = mineP && Player.on, n = clips.length, cur = mineP ? Player.at : 0; const num = h('span.n', null, `${n ? cur + 1 : 0} / ${n}`), pr = v => { num.textContent = `${n ? +v + 1 : 0} / ${n}`; rng.style.setProperty('--p', (n > 1 ? v / (n - 1) * 100 : 0) + '%'); }, rng = h('input', { type: 'range', min: 0, max: Math.max(0, n - 1), 'aria-label': t('pPos'), disabled: !n, oninput: () => pr(rng.value), onchange: () => { follow = true; Player.seek(id, clips, +rng.value); } }); rng.value = cur; pr(cur);
     const end = Player.end, rate = btn('rate', t('pRate'), () => picker(rate, Player.RATES.map(x => [x, '×' + x]), Player.rate, v => Player.set('pRate', v), { title: t('pRate') }), '×' + Player.rate), loop = btn('ib', tl('pEnds')[end], () => picker(loop, tl('pEnds').map((s, i) => [i, s]), end, v => Player.set('pEnd', v), { title: t('pEnd') }), icon(end === 2 ? 'Skip' : end === 3 ? 'LoopOne' : 'Loop', 20)), mix = btn('ib shuf', t('pMix'), () => Player.set('pMix', !Player.shuffle), icon('Shuffle', 20)); loop.classList.toggle('acc', end > 0); loop.classList.toggle('dim', !end); mix.classList.toggle('acc', Player.shuffle); mix.classList.toggle('dim', !Player.shuffle); mix.setAttribute('aria-pressed', String(Player.shuffle));
     const go = btn(flat ? 'ib big' : 'ib', t(on ? 'pPause' : 'pPlay'), () => { follow = true; Player.toggle(id, clips); }, icon(on ? 'Pause' : 'Play', 24)); go.disabled = !n;
-    return flat ? h('div.player', null, h('div.row', null, rng, num), h('div.row.ctl', null, loop, ib('Restart', t('pPrev'), () => { follow = true; move(-1); }, 21), go, ib('Skip', t('pNext'), () => { follow = true; move(1); }, 21), rate, mix)) : foldSwipe(h('div.play.lift', null, go, rng, num, loop, mix, rate, foldKey(drawPlay), btn('ib', t('pClose'), () => { PREF.set('wListen', false); Player.quit(); drawPlay(); }, icon('Close', 17))), drawPlay); }
+    return flat ? h('div.player', null, h('div.row', null, rng, num), h('div.row.ctl', null, loop, ib('Restart', t('pPrev'), () => { follow = true; move(-1); }, 21), go, ib('Skip', t('pNext'), () => { follow = true; move(1); }, 21), rate, mix)) : foldSwipe(h('div.play.lift', null, foldKey(drawPlay), go, rng, num, loop, mix, rate, btn('ib', t('pClose'), () => { PREF.set('wListen', false); Player.quit(); drawPlay(); }, icon('Close', 17))), drawPlay); }
   const swapPlay = (old, n) => { const b = document.activeElement?.closest?.('button'), i = b && old.contains(b) ? [...old.querySelectorAll('button')].indexOf(b) : -1; old.replaceWith(n); if (i >= 0) { const next = n.querySelectorAll('button')[i]; if (next && !next.disabled) next.focus({ preventScroll: true }); } };
-  const foldAt = foldTab(mid, () => drawPlay()); let playAt = null; function drawPlay() { if (dead) return; if (document.activeElement?.type === 'range') return; const want = !(deskNow && side()) && playing() && chap(), wantBar = want && !folded(); { const [id, l] = Player.queue, mine = Player.from === id; foldAt(want && !wantBar ? { on: mine && Player.on, part: mine && l.length > 1 ? Player.at / (l.length - 1) : 0, toggle: () => { follow = true; Player.toggle(id, l); } } : null); } const old = bar.querySelector('.play'); if (wantBar) { const n = playUi(false); if (old) swapPlay(old, n); else bar.insertBefore(n, bar.lastChild); } else old?.remove(); if (playAt?.isConnected) { const n = playUi(true); swapPlay(playAt, n); playAt = n; } setRoom2(); barKeys(); }
+  const foldAt = foldTab(mid, () => drawPlay()); let playAt = null; function drawPlay() { if (dead) return; if (document.activeElement?.type === 'range') return; const want = !(deskNow && side()) && playing() && chap(), wantBar = want && !folded(); foldAt(want && !wantBar); const old = bar.querySelector('.play'); if (wantBar) { const n = playUi(false); if (old) swapPlay(old, n); else bar.insertBefore(n, bar.lastChild); } else old?.remove(); if (playAt?.isConnected) { const n = playUi(true); swapPlay(playAt, n); playAt = n; } setRoom2(); barKeys(); }
   const setRoom2 = () => page.style.setProperty('--room2', (deskNow ? 40 : 96) + (bar.querySelector('.play') ? 66 : 0) + 'px');
   // 念到哪里标到哪里，不在屏幕里时滚过去；用户自己滑过就不跟了
   function sync(force) { const c = chap(), v = views[at]; if (!c || !v) return; const solo = Player.solo?.[0] === c.id ? Player.solo[1] : null, k = solo ?? (Player.from === c.id && (Player.on || Player.at > 0) ? Player.now : null); v.mark(k); if (k !== null && k !== undefined && solo === null && Player.on && follow) { const el = v.find(k), pane = panes.children[at]; if (el) { const a = el.getBoundingClientRect(), b = pane.getBoundingClientRect(); if (a.top < b.top + 30 || a.bottom > b.top + b.height * .72) pane.scrollTo({ top: pane.scrollTop + a.top - b.top - b.height * .32, behavior: calm.matches || Math.abs(a.top - b.top) > 3000 ? 'auto' : 'smooth' }); v.mark(k); } } if (Player.from === c.id) cursor = -1; }
@@ -4809,10 +4808,10 @@ function novelPage(r) {
     const keep = mine() && !folded() && !rolls(); if (keep !== kept) { kept = keep; page.classList.toggle('said', keep); if (secs.length) lay(); }
   }
   function play() {
-    if (document.activeElement?.closest('.reciter input')) return; const id = Player.from, n = Player.size, old = low.querySelector('.play'), on = Player.on; foldAt(mine() && folded() ? { on, part: n > 1 ? Player.at / (n - 1) : 0, toggle: () => Player.toggle(id, Player.clips) } : null); if (!mine() || folded() || panel) return old?.remove();
+    if (document.activeElement?.closest('.reciter input')) return; const id = Player.from, n = Player.size, old = low.querySelector('.play'), on = Player.on; foldAt(mine() && folded()); if (!mine() || folded() || panel) return old?.remove();
     const num = h('span.n', null, `${n ? Player.at + 1 : 0} / ${n}`), pr = x => { num.textContent = `${n ? +x + 1 : 0} / ${n}`; r.style.setProperty('--p', (n > 1 ? x / (n - 1) * 100 : 0) + '%'); }, r = h('input', { type: 'range', min: 0, max: Math.max(0, n - 1), 'aria-label': t('pPos'), oninput: () => pr(r.value), onchange: () => { r.blur(); free = false; still0 = ''; Player.seek(id, Player.clips, +r.value); } }); r.value = Player.at; pr(Player.at);
     const rate = btn('rate', t('pRate'), () => picker(rate, Player.RATES.map(x => [x, '×' + x]), Player.rate, x => Player.set('pRate', x), { title: t('pRate') }), '×' + Player.rate), nap = btn('ib', t('pSleep'), () => picker(nap, Player.SLEEPS.map(x => [x, x ? tf('pMin', { n: x }) : t('pOff')]), Player.sleep, Player.rest, { title: t('pSleep') }), icon('Clock', 20)); nap.classList.add(Player.sleep ? 'acc' : 'dim');
-    const e = foldSwipe(h('div.play.lift.reciter', null, btn('ib', t(on ? 'pPause' : 'pPlay'), () => Player.toggle(id, Player.clips), icon(on ? 'Pause' : 'Play', 24)), r, num, nap, rate, foldKey(draw), btn('ib', t('pClose'), () => { Player.quit(); draw(); }, icon('Close', 17))), draw);
+    const e = foldSwipe(h('div.play.lift.reciter', null, foldKey(draw), btn('ib', t(on ? 'pPause' : 'pPlay'), () => Player.toggle(id, Player.clips), icon(on ? 'Pause' : 'Play', 24)), r, num, nap, rate, btn('ib', t('pClose'), () => { Player.quit(); draw(); }, icon('Close', 17))), draw);
     if (!old) return low.insertBefore(e, navs); const f = document.activeElement?.closest?.('button'), at = f && old.contains(f) ? [...old.querySelectorAll('button')].indexOf(f) : -1; old.replaceWith(e); if (at >= 0) e.querySelectorAll('button')[at]?.focus({ preventScroll: true });
   }
   const dusk = () => [3, 5].includes(get('nTone')); function tools() {
