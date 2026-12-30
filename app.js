@@ -4201,9 +4201,18 @@ const knownNote = (e, base, x) => Store.tally(x).then(n => { if (n.known && e.is
 const OPEN = new Map();
 const SHELF = { tab: 0, group: '', kind: 0, top: [0, 0, 0] };
 function shelfPage() {
-  const tabs = h('div.tabs', { role: 'tablist' }), headRow = h('div'), box = h('div'), page = h('div.page.safe', null, h('div.wrap.big', null, headRow, box, h('div.room')));
+  const tabs = h('div.tabs', { role: 'tablist' }), headRow = h('div'), box = h('div'), ring = h('div.pullr', { 'aria-hidden': 'true' }), page = h('div.page.safe', null, h('div.wrap.big', null, headRow, ring, box, h('div.room')));
   let marks = null, free = null, list = null, foot = null, gone = false;
   let wait = 0; const recount = () => { clearTimeout(wait); wait = setTimeout(async () => { for (const b of Store.books) { if (gone || SHELF.tab) return; const n = (await Store.review(b.name)).length, had = OPEN.get(b.name) || 0; if (gone) return; OPEN.set(b.name, n); if (n === had) continue; const e = [...box.querySelectorAll('.bk')].find(e => e.dataset.x === 'b/' + b.name); if (e) e.querySelector('.sub .cut').textContent = subOf(b); } }, 1200); }, subOf = b => OPEN.get(b.name) ? tf('cOpen', { n: OPEN.get(b.name) }) : counts(b.chapters, b.lessons.length).split(' · ')[0];
+  // 下拉刷新：重新读电子书、和网盘同步，圆圈转到同步完为止
+  let busy = false, pull = 0, start = null; const FAR = 64, grow = x => { pull = x; ring.style.height = x + 'px'; ring.style.setProperty('--a', Math.min(1, x / FAR)); };
+  async function refresh1() {
+    busy = true; ring.className = 'pullr go'; ring.style.height = '46px'; const wait = n => new Promise(r => setTimeout(r, n)), until = Date.now() + 20000;
+    try { await Cases.reload(); if (Sync.links.length) Sync.sync(); await wait(600); while (Sync.links.some(x => x.state === 'BUSY') && Date.now() < until) await wait(200); if (!gone && SHELF.tab === 0 && !marks) draw(); if (Sync.links.some(x => x.state === 'FAILED')) { ring.className = 'pullr no'; ring.textContent = t('syncfail'); await wait(1800); } } finally { busy = false; ring.className = 'pullr'; ring.textContent = ''; grow(0); }
+  }
+  page.addEventListener('touchstart', e => { start = !busy && !marks && SHELF.tab === 0 && page.scrollTop <= 0 && e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY, 0] : null; }, { passive: true });
+  page.addEventListener('touchmove', e => { if (!start) return; if (e.defaultPrevented || e.touches.length > 1) { start = null; return grow(0); } const x = e.touches[0].clientX - start[0], y = e.touches[0].clientY - start[1]; if (!start[2]) { if (Math.abs(x) < 8 && Math.abs(y) < 8) return; if (y <= 0 || Math.abs(x) > y) { start = null; return; } start[2] = 1; ring.classList.add('drag'); } e.preventDefault(); grow(clamp(y * .5, 0, FAR * 1.4)); }, { passive: false });
+  const drop = e => { if (!start) return; const on = start[2] && e.type === 'touchend' && pull >= FAR; start = null; ring.classList.remove('drag'); if (on) refresh1(); else grow(0); }; page.addEventListener('touchend', drop); page.addEventListener('touchcancel', drop);
   const clean = () => { free?.(); free = null; list?.stop?.(); list = null; };
   const go = i => { SHELF.top[SHELF.tab] = page.scrollTop; const d = Math.sign(i - SHELF.tab); SHELF.tab = i; draw(); if (!calm.matches && d) box.animate({ opacity: [0, 1], transform: [`translateX(${d * 28}px)`, 'none'] }, { duration: 220, easing: 'cubic-bezier(.3,.7,.2,1)' }); page.scrollTop = SHELF.top[i]; };
   const addMenu = e => picker(e.currentTarget, [[0, t('wHand'), 'Pen'], [1, t('wFile'), 'In']], -1, k => k ? pickFile() : nav({ tab: 1, view: 'add' }), { title: t('wAdd') });
@@ -4608,6 +4617,8 @@ const Cases = (() => {
   // 太长的段按句子拆开念，浏览器念长句会自己停下
   const cut = (x, i) => { if (x.length < 160) return [[String(i), x]]; const o = []; let a = 0; for (let k = 0; k < x.length; k++) if (k === x.length - 1 || k - a > 60 && '。！？!?…；;.'.includes(x[k]) || k - a > 400) { o.push([`${i}.${o.length}`, x.slice(a, k + 1)]); a = k + 1; } return o; };
   const C = {
+    // 重新读一遍：多出来的加上，没了的去掉；已经在书架上的以手里的为准，读不出来就不动
+    async reload() { const old = list; ready = null; await load(); list = ready ? list.map(v => old.find(o => o.id === v.id) || v) : old; },
     SAY, load, get, get list() { return list; }, key: (id, part) => `${SAY}${id}/${part}`, mine: (from, id) => from.startsWith(`${SAY}${id}/`), lines: async (id, part) => (await tx(['text'], 'readonly', s => s.get([id, String(part)])) || '').split('\n'), picture: (id, k) => tx(['pic'], 'readonly', s => s.get([id, k])).catch(() => null),
     part: (v, at, inside) => v.size ? (v.sums[at] + v.sizes[at] * inside) / v.size : 0, at: (v, x) => { const n = v.size * x, i = clamp(v.sums.findLastIndex(s => s <= n), 0, v.sizes.length - 1); return [i, v.sizes[i] ? clamp((n - v.sums[i]) / v.sizes[i], 0, 1) : 0]; },
     // 选的文件是不是电子书；不是就返回空。sure 是用户说了当作电子书
@@ -4717,7 +4728,8 @@ function novelPage(r) {
     leaf = to; s.style.transition = still() ? '' : 'transform .22s cubic-bezier(.3,.7,.2,1)'; s.style.transform = `translateX(${-leaf * (W + GAP)}px)`; site = siteNow(s); told();
   }
   // ---- 点按、拖动、滚轮
-  box.addEventListener('click', e => { if (Date.now() - heldAt < 700 || moved) { moved = false; return; } if (!getSelection().isCollapsed) return; if (panel) { panel = 0; return draw(); } const x = (e.clientX - page.getBoundingClientRect().left) / page.clientWidth; if (!rolls() && x < .3) turn(get('nHand') ? 1 : -1); else if (!rolls() && x > .7) turn(1); else { bars = !bars; draw(); } });
+  // 正在朗读时点别的一段，就从那一段接着读
+  box.addEventListener('click', e => { if (Date.now() - heldAt < 700 || moved) { moved = false; return; } if (!getSelection().isCollapsed) return; if (panel) { panel = 0; return draw(); } const said = onNow() && e.target.closest('.rdsec [data-i]:not(.pic)'); if (said && !said.classList.contains('lit')) { say(+said.dataset.i, said.closest('.rdsec').chap); return; } const x = (e.clientX - page.getBoundingClientRect().left) / page.clientWidth; if (!rolls() && x < .3) turn(get('nHand') ? 1 : -1); else if (!rolls() && x > .7) turn(1); else { bars = !bars; draw(); } });
   let from = null, moved = false;
   box.addEventListener('pointerdown', e => { moved = false; from = e.pointerType !== 'mouse' && !rolls() && e.isPrimary ? [e.clientX, e.clientY, Date.now()] : null; });
   box.addEventListener('pointermove', e => { if (!from || turning || !secs[0] || Date.now() - heldAt < 700) return; const dx = e.clientX - from[0]; if (!moved && Math.abs(dx) < 9) return; moved = true; secs[0].style.transition = ''; secs[0].style.transform = `translateX(${-leaf * (W + GAP) + dx}px)`; });
@@ -4739,7 +4751,7 @@ function novelPage(r) {
   }
   // ---- 朗读：念到哪一段，那一段变色，翻到那一页
   const mine = () => Cases.mine(Player.from, v.id), onNow = () => mine() && Player.on;
-  async function say(para = site.para) { const i = site.part, l = Cases.clips(await lines(i)); if (!l.length || dead) return; Player.begin(Cases.key(v.id, i), l, Math.max(0, l.findIndex(c => parseInt(c.key) >= para))); }
+  async function say(para = site.para, i = site.part) { const l = Cases.clips(await lines(i)); if (!l.length || dead) return; Player.begin(Cases.key(v.id, i), l, Math.max(0, l.findIndex(c => parseInt(c.key) >= para))); }
   let last = ''; function lit() {
     page.querySelectorAll('.lit').forEach(e => e.classList.remove('lit')); if (!mine() || !Player.now) { last = ''; return; } const part = +Player.from.split('/').at(-1), i = parseInt(Player.now), s = secs.find(s => s.chap === part), key = part + '/' + Player.now, fresh = key !== last && Player.on; last = key;
     if (!s) { if (fresh) go({ part, para: i }); return; } const p = s.querySelector(`[data-i="${i}"]`); if (!p) return; p.classList.add('lit'); if (!fresh || from) return;
