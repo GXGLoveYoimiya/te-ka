@@ -47,7 +47,7 @@ body.flat .navb{max-width:120px}body.flat .navm{display:none}body.flat .navb.on{
 .modes{background:var(--deep);padding:3px;height:44px;color:var(--onDeep);font-weight:700;font-size:calc(15*var(--s))}
 .modes>.mark{background:#fff;top:3px;bottom:3px}.modes>.on{color:var(--strong)}
 .lite{height:36px;font-size:calc(15*var(--s));color:var(--dim)}.lite>button{flex:none;padding:0 9px}
-.lite>.mark,.caps>.mark{background:linear-gradient(var(--accent),var(--accent)) center bottom/18px 2.5px no-repeat;border-radius:0;top:0;bottom:0;box-shadow:none}.lite>.on{color:var(--accent);font-weight:700}
+.lite.kinds>.mark{background:color-mix(in srgb,var(--accent) 12%,transparent);top:0;bottom:0}.lite:not(.kinds)>.mark,.caps>.mark{background:linear-gradient(var(--accent),var(--accent)) center bottom/18px 2.5px no-repeat;border-radius:0;top:0;bottom:0;box-shadow:none}.lite>.on{color:var(--accent);font-weight:700}
 /* 选项框 */
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .sel{display:flex;align-items:center;gap:8px;width:100%;min-height:58px;padding:7px 14px 7px 15px;border:1px solid var(--line);border-radius:16px;transition:opacity .15s}
