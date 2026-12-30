@@ -1750,6 +1750,89 @@ const Gloss = (() => {
 })();
 if (typeof module !== 'undefined') module.exports = globalThis.Gloss = Gloss;
 
+// 软件自带的日语词典。按写法、读音查，变了形的先还原；意思在另外的表里，行号一样。与 core/ 里的 Meanings.kt 一致，文件格式见 tools/build_meanings.py
+const Meanings = (() => {
+  const hira = Core.hira, han = s => /[㐀-鿿々豈-﫿]/.test(s), stops = s => /^[\s。、！？!?…「」『』（）()・：:；;～〜―—]*$/.test(s), BASIC = new Set(['する', 'いる', 'ある', 'なる', 'できる']), SPAN = 16, MOST = 5, EDGE = new Set(' ;,，；、()（）/\x1f\x02'), LETTER = /\p{L}/u;
+  const PLAIN = Object.fromEntries('がかぎきぐくげけごこざさじしずすぜせぞそだたぢちづつでてどとばはびひぶふべへぼほぱはぴひぷふぺへぽほぁあぃいぅうぇえぉおっつゃやゅゆょよゎわゔうゕかゖけ'.match(/../g).map(x => [x[0], x[1]]));
+  const hashOf = s => { let h = 0; for (let i = 0; i < s.length; i++) h = Math.imul(h, 31) + s.charCodeAt(i) | 0; return h >>> 0; }, M = 2 ** 20;
+  class Table {
+    static async open(buf) {
+      const v = new DataView(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength), n = v.getUint32(8, true), t = new Table(), all = new Uint8Array(v.buffer, v.byteOffset, v.byteLength); t.size = v.getUint32(0, true); t.block = v.getUint32(4, true); let at = 12 + n * 4; const parts = []; for (let i = 0; i < n; i++) { const m = v.getUint32(12 + i * 4, true); parts.push(all.subarray(at, at + m)); at += m; }
+      t.text = await Promise.all(parts.map(p => new Response(new Blob([p]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text())); t.cut = []; return t;
+    }
+    lines(i) { return this.cut[i] ||= this.text[i].split('\n'); }
+    get(n) { return n >= 0 && n < this.size ? this.lines(Math.floor(n / this.block))[n % this.block] : ''; }
+    each(f) { for (let i = 0; i < this.text.length; i++) { const l = this.lines(i), b = i * this.block; for (let k = 0; k < l.length; k++) f(b + k, l[k]); } }
+  }
+  class Entry {
+    constructor(n, line) {
+      const f = line.split('\t'), bare = x => x.replace(/^~/, ''); this.n = n; this.rs = f[1].split(';').map(x => bare(x).split('=')); this.forms = f[0].split(';').filter(Boolean).map(bare); this.all = this.rs.map(x => x[0]);
+      this.writes = f[0].split(';').filter(x => x && x[0] !== '~'); this.reads = f[1].split(';').filter(x => x[0] !== '~').map(x => x.split('=')[0]); if (!this.reads.length) this.reads = this.all.slice(0, 1);
+      this.pos = f[2]; this.kind = f[3]; this.common = f[4].includes('c'); this.kana = f[4].includes('u'); this.some = f[4].includes('o');
+    }
+    get head() { return this.kana ? this.reads[0] : this.writes[0] || this.reads[0]; }
+    readsOf(k) { const l = this.rs.filter(x => x.length < 2 || x.slice(1).includes(k)).map(x => x[0]), m = l.filter(x => this.reads.includes(x)); return m.length ? m : l.length ? l : this.reads; }
+    fits(k) { return !k || (k === 'N' ? this.pos.includes('z') : this.kind.includes(k)); }
+  }
+  // 整个都能拼成假名才算
+  const kanaOf = s => { let o = '', left = ''; for (const c of s) { if (c === ' ') continue; const [k, r] = Romaji.type(left, c); o += k; left = r; } if (left === 'n') { o += 'ん'; left = ''; } return !left && o && !/[\0-\u024f]/.test(o) ? o : null; };
+  class Meanings {
+    constructor(words, endings) {
+      this.words = words; this.rules = new Map(); this.longest = 0; for (const l of endings.split('\n')) { const f = l.split('\t'); if (f.length !== 4) continue; let g = this.rules.get(f[0]); if (!g) this.rules.set(f[0], g = []); g.push(f); this.longest = Math.max(this.longest, f[0].length); }
+      const keys = [], common = []; this.starts = new Map(); let top = '';
+      words.each((n, l) => {
+        const a = l.indexOf('\t'), b = l.indexOf('\t', a + 1); for (const x of l.slice(0, b).split(/[;\t]/)) { const s = x.replace(/^~/, ''), i = s.indexOf('='), t = i < 0 ? s : s.slice(0, i); if (t) keys.push(hashOf(hira(t)) * M + n); }
+        if (l.indexOf('c', l.lastIndexOf('\t')) >= 0) common.push(n); const z = hira(l[a + 1] === '~' ? l[a + 2] : l[a + 1] || ' '), s = PLAIN[z] || z; if (s >= 'あ' && s <= 'わ' && s > top) { this.starts.set(s, n); top = s; }
+      });
+      this.keys = Float64Array.from(keys).sort(); this.common = common; this.size = words.size;
+    }
+    entry(n) { return new Entry(n, this.words.get(n)); }
+    exact(s) { if (!s) return []; const t = hira(s), from = hashOf(t) * M, K = this.keys; let a = 0, b = K.length; while (a < b) { const m = a + b >> 1; if (K[m] < from) a = m + 1; else b = m; } const o = []; for (; a < K.length && K[a] < from + M; a++) { const n = K[a] - from; if (o.some(e => e.n === n)) continue; const e = this.entry(n); if (e.forms.some(x => hira(x) === t) || e.all.some(x => hira(x) === t)) o.push(e); } return o; }
+    bases(s) {
+      const o = [[s, '', 0]], had = new Set([s + '\t']); for (let i = 0; i < o.length && o.length < 400; i++) { const [x, k, step] = o[i]; for (let n = 0; n <= Math.min(this.longest, x.length); n++) for (const [, to, now, kind] of this.rules.get(x.slice(x.length - n)) || []) { if (k && now !== k) continue; const b = x.slice(0, x.length - n) + to; if (!b || b.length === to.length && to.length < 2) continue; const y = b + '\t' + kind; if (!had.has(y)) { had.add(y); o.push([b, kind, step + 1]); } } } return o;
+    }
+    // 按住 units 里第 at 个字时是哪个词；edges 是每个字前面是不是词的开头。占的地方都一样长，最像的在前面
+    look(units, at, edges) {
+      let best = [], top = 0;
+      for (let a = at; a >= Math.max(0, at - SPAN); a--) {
+        if (stops(units[a][0])) break; let s = '', r = '';
+        for (let b = a; b < Math.min(units.length, a + SPAN); b++) {
+          const [t, y] = units[b]; if (stops(t)) break; s += t; r += y || t; if (b < at) continue; const kana = !han(s), right = b + 1 === units.length || edges(b + 1); if (kana && !(edges(a) && right)) continue; if (!han(units[a][0][0]) && !edges(a) || !han(t.at(-1)) && !right) continue;
+          const score = s.length * 4 + (edges(a) ? 1 : 0) + (right ? 1 : 0); if (score <= top) continue; const read = hira(r), sure = /^[ぁ-ゖー]*$/.test(read); let back = null; const l = [];
+          for (const [x, k, step] of this.bases(s)) for (const e of this.exact(x)) {
+            if (!e.fits(k) || l.some(h => h[1].entry.n === e.n)) continue; if (kana) { if (s.length === 1 && !e.pos.includes('p')) continue; if (e.writes.length && !e.kana && !e.common && s.length < 6) continue; }
+            if (kana && k && !e.common && x.length < 3) continue; const same = e.forms.includes(x) || e.all.includes(x); if (kana && !same && !/[ァ-ヶ]/.test(s)) continue; if (sure) back ||= new Set(this.bases(read).map(z => z[0])); l.push([(!k ? 0 : kana && e.kana && e.common && BASIC.has(x) ? 150 : 800) + (same ? 0 : 300) + (e.writes.includes(x) || e.reads.includes(x) ? 0 : 50) + step * 30 + e.reads[0].length + (!sure || e.all.some(z => back.has(hira(z))) ? 0 : 1000) + (!kana || !e.writes.length ? 0 : e.kana ? e.common ? 0 : 150 : e.some ? 100 : 200) + (e.common ? 0 : 100), { entry: e, from: a, to: b + 1, form: x }]);
+          }
+          if (l.length) { top = score; const low = Math.min(...l.map(x => x[0])); const clear = low < 400 && (sure || kana); best = l.filter(x => !clear || x[0] < 800 && (x[0] < 300 || low >= 300 || x[1].entry.common)).sort((x, y) => x[0] - y[0]).map(x => x[1]); }
+        }
+      }
+      return best.slice(0, MOST);
+    }
+    // 词典页里搜：日语按写法和读音，先是正好的，再是开头一样的；gloss 是释义，也按意思找。罗马字当假名再找一遍
+    search(s0, gloss, limit = 200) {
+      const s = s0.trim().toLowerCase(); if (!s) return []; let o = new Set(), sure = 0; const latin = !/[^\0-\u024f]/.test(s), q = latin ? kanaOf(s) : hira(s), used = this.used ||= new Set(this.common), first = l => { const a = l.filter(n => used.has(n)), b = l.filter(n => !used.has(n)); return a.concat(b); }, put = l => { for (const n of l) o.add(n); };
+      if (q) {
+        for (const [x, k] of this.bases(q)) for (const e of this.exact(x).sort((a, b) => b.common - a.common)) if (e.fits(k)) o.add(e.n); sure = o.size; const common = [], rest = [];
+        this.words.each((n, l) => { const end = l.indexOf('\t', l.indexOf('\t') + 1); if (hira(l.slice(0, end)).split(/[;\t]/).some(x => x.startsWith(q, x[0] === '~' ? 1 : 0))) (l.indexOf('c', l.lastIndexOf('\t')) > 0 ? common : rest).push(n); });
+        put(common); if (common.length + rest.length < limit * 4 || q.length > 1) if (o.size < limit) put(rest);
+      }
+      if (s.length > 1 || han(s)) {
+        const best = [], good = [], more = [], at = new Map();
+        for (const g of gloss) g.each((n, l0) => { if (!l0) return; const l = l0.toLowerCase(); let i = l.indexOf(s), k = 3, p = i; if (i < 0) return; while (i >= 0 && k > 1) { const a = l[i - 1], b = l[i + s.length]; const z = Math.min(k, (a === undefined || EDGE.has(a)) && (b === undefined || EDGE.has(b)) ? 1 : latin && (a && LETTER.test(a) || b && LETTER.test(b)) ? 3 : 2); if (z < k) { k = z; p = i; } i = l.indexOf(s, i + 1); } if (k === 1 && !(at.get(n) <= p)) at.set(n, p); (k === 1 ? best : k === 2 ? good : more).push(n); });
+        // 写在释义越前面的，越是这个词的主要意思
+        best.sort((a, b) => at.get(a) - at.get(b) || a - b);
+        const had = [...o], exact = first(best); o = new Set(); if (latin || !had.length) { /* 拼成假名正好是常用词的，如 neko，排在生僻的英文释义前面 */ put(exact.filter(n => used.has(n))); put(had.slice(0, sure).filter(n => used.has(n))); put(exact); put(had); } else { put(had); put(exact); } put(first(good)); if (!latin || !o.size) put(first(more));
+      }
+      return [...o].slice(0, limit);
+    }
+    // own 对得上义项号的放到各自的位置，没有的义项用英文；整个词条自己写的不动
+    static fill(own, en) { return own.some(x => !x.at) ? own : en.flatMap((s, i) => { const l = own.filter(x => x.at === i + 1); return l.length ? l.map(x => ({ ...x, flags: s.flags })) : [s]; }); }
+    static senses(l) { return l ? l.split('\x1f').map(x => { const i = x.indexOf('\x02'), m = i < 0 ? '' : x.slice(0, i), d = /^\d*/.exec(m)[0]; return { at: +d || 0, flags: m.slice(d.length), text: x.slice(i + 1) }; }) : []; }
+  }
+  Meanings.Table = Table; Meanings.Entry = Entry; return Meanings;
+})();
+if (typeof module !== 'undefined') module.exports = globalThis.Meanings = Meanings;
+
 // 软件自己拿不准的内容写成文件，交给 AI 检查，再把结果读回来。每行用内容算出来的编号对应。与 core/ 里的 Check.kt 一一对应。
 const Check = (() => {
   const HEAD = '@check', { trim, noSpace, blank } = Core;
@@ -2726,12 +2809,23 @@ const Store = (() => {
   // ---- 词典
   async function unzip(id) { const e = typeof document !== 'undefined' && document.getElementById(id); if (!e) return null; const t = atob(trim(e.textContent)), b = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i); return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text(); }
   const grab = async n => { const r = await fetch(n); if (!r.ok) throw fail('dict', n + ' ' + r.status); return r.text(); };
-  const source = Object.assign(c => sourceOf(c), { dict: async () => typeof DATA !== 'undefined' && DATA.dict || await unzip('gz-dict') || grab('dict.txt'), accent: async () => await unzip('gz-accent') || grab('accent.txt') });
+  const source = Object.assign(c => sourceOf(c), { dict: async () => typeof DATA !== 'undefined' && DATA.dict || await unzip('gz-dict') || grab('dict.txt'), accent: async () => await unzip('gz-accent') || grab('accent.txt'), endings: () => grab('endings.txt'), bin: async n => { const r = await fetch(n); if (!r.ok) throw fail('dict', n + ' ' + r.status); return r.arrayBuffer(); } });
   let dict = null, lex = null, asked = null, askedDict = null;
   // 一段段地找换行，不整个拆成数组
   async function feed(s, add) { let i = 0, n = 0; while (i < s.length) { let j = s.indexOf('\n', i); if (j < 0) j = s.length; let l = s.slice(i, j); if (l.endsWith('\r')) l = l.slice(0, -1); if (l) add(l); i = j + 1; if (!(++n & 63)) await pause(); } }
   const words1 = () => askedDict ||= (async () => { const d = new Words.Dict(); await feed(await source.dict(), l => d.add(l)); dict = d; })().catch(e => { askedDict = null; throw e; });
   const lexicon = () => asked ||= (async () => { await words1(); const l = new Lex(); await feed(await source.accent(), x => l.add(x)); lex = l; faceV++; })().catch(e => { asked = null; throw e; });
+
+  // 软件自带的词典，第一次用到时才下载。单个文件的那份放不下，没有
+  let mean = null; const packs = new Map(), hasMeanings = typeof DATA === 'undefined' || DATA.site, pack = n => { if (!packs.has(n)) packs.set(n, source.bin(`meanings/${n}.bin`).then(b => Meanings.Table.open(b)).catch(e => { packs.delete(n); throw e; })); return packs.get(n); };
+  async function dictionary(lang) {
+    const own = lang === 'zh-HK' ? 'zh-TW' : ['zh-CN', 'zh-TW', 'ko', 'pt', 'es', 'fr', 'de', 'ru'].includes(lang) ? lang : 'en';
+    const [m, mine, en] = await Promise.all([mean ||= Promise.all([pack('words'), source.endings(), lexicon()]).then(([w, e]) => new Meanings(w, e)).catch(e => { mean = null; throw e; }), pack(own), pack('en')]);
+    dictionary.ready = own;
+    return { m, english: n => Meanings.senses(en.get(n)), senses: n => { const l = Meanings.senses(mine.get(n)); return own === 'en' || !l.length ? l : Meanings.fill(l, Meanings.senses(en.get(n))); }, search: q => m.search(q, own === 'en' ? [en] : [mine, en]),
+      // 把词条变成单词表里那样的词；form 是课文里的写法
+      word(e, form = '') { const k = !form ? e.writes.slice(0, 3) : e.forms.includes(form) ? [form] : [], y = e.all.includes(form) ? form : k.length ? e.readsOf(k[0])[0] : e.reads[0]; let l = []; if (!e.forms.length) l = lex.reading(y).filter(x => !x.writes.length); else for (const x of [...k, ...e.writes]) if ((l = lex.find(y, x)).length) break; l = l.map(x => x.read(y)).filter(Boolean); const r = l.length && l.every(x => String(x.a) === String(l[0].a)) ? l[0] : null; return new Words.Word({ y, k, a: r?.a || [], doubt: r && !r.a?.length ? r.maybe || [] : [] }); } };
+  }
 
   // ---- 认内容。parsed 是认好的，shapes 记着每份内容有哪几课、几条、哪些词，存在本机，打开时不用全部重新认
   const parsed = new Map(), shapes = new Map(); let listV = 0, faceV = 0;
@@ -3091,7 +3185,7 @@ const Store = (() => {
   }
 
   return {
-    Settings, Chapter, Book, source, prefs, look, sounds, open, flush, lexicon, load, on(f) { ears.add(f); return () => ears.delete(f); }, moved(f) { movers.add(f); return () => movers.delete(f); }, editing: false,
+    Settings, Chapter, Book, source, prefs, look, sounds, open, flush, lexicon, dictionary: hasMeanings ? dictionary : null, load, on(f) { ears.add(f); return () => ears.delete(f); }, moved(f) { movers.add(f); return () => movers.delete(f); }, editing: false,
     get doc() { return doc; }, get version() { return version; }, get dict() { return dict; }, get lex() { return lex; }, get problem() { return problem; }, get books() { return books(); }, get chapters() { return chapters(); }, get stats() { return S; }, get passed() { return passed(); }, get groups() { return uniq(books().map(b => groupOf(b.name)).filter(Boolean)); }, get verb() { return verb; }, set verb(v) { v = Settings.fit('wVerb', v); if (v === undefined || v === verb) return; verb = v; prefs.set('wVerb', v); faceV++; emit('study'); },
     chapter, book, like, taken, arrange, favored, favor, favorAll: (l, on) => { for (const b of l) if (favored(b) !== on) favor(b); }, groupOf, changeGroup: (l, to) => { const g = trim(to); for (const b of l) if (groupOf(b) !== g) setCard(b, 'group', g || null); }, cover, changeCover, useCover: (b, id) => setCard(b, 'cover', id), clearCover: b => setCard(b, 'cover', null),
     renameBook, deleteBook, deleteBooks: async (l, keep = true) => { for (const b of l) await deleteBook(b, keep); }, keeps: b => { const x = book(b); return (x ? starred(x.keys).length : 0) + savesOf(b).length; }, unitOf, changeLesson, deleteLesson, arrangeLessons: (b, l) => setCard(b, 'sort', l.map(Words.unitKey)),
@@ -3786,7 +3880,8 @@ const MORE = (() => {
     , pt: ['Teclado do computador', ['Romaji', 'Kana direto', 'IME japonês do sistema'],
       ['Digite em romaji e o texto vira kana. shi e si, tsu e tu funcionam. Digite nn para ん e repita a consoante seguinte para っ. Não é preciso trocar o método de entrada.', 'Digite os kana como impressos em um teclado japonês. Pressione o dakuten ou handakuten separadamente e segure Shift para kana pequenos. Não é preciso trocar o método de entrada.', 'Mude o método de entrada do sistema para japonês e digite a leitura. Não é preciso converter em kanji.'],
       'Mostrar teclado', 'Atalhos', 'Espaço: reproduzir ou pausar\n← →: anterior, próximo\n/: pesquisar\nEsc: fechar ou voltar\nBotão direito: igual ao toque longo', 'Este navegador não tem voz japonesa. Adicione uma nas configurações de idioma do sistema e reabra o navegador, ou use o Edge, que já inclui uma.', 'Solte para importar', 'O servidor não permite acesso de páginas da web. Ative o CORS no servidor ou sincronize com o app Android.', 'Esta página é criptografada e não pode conectar a um endereço http. Use um endereço https.', 'Conta ou senha incorreta', 'Não foi possível conectar. Verifique a rede e o endereço', 'O endereço não é válido', 'Os dados da nuvem são de uma versão mais recente. Atualize a página', 'Entre novamente', 'A janela de login foi bloqueada ou fechada. Permita pop-ups e tente de novo', 'Abrindo…', 'Salvar arquivo', 'Não foi possível abrir os dados. Feche outras abas com esta página e atualize.', 'O navegador não permite salvar dados. Use uma janela normal, não anônima.', 'Japonês', 'Instalar como app', 'digitando'] };
-  L['zh-HK'] = L['zh-TW']; const o = {}; for (const l in L) o[l] = Object.fromEntries(K.map((k, i) => [k, L[l][i]])); return o;
+  const fail = {"zh-CN": "词典第一次使用时需要联网下载，约 6 MB。请连接网络后重试。", "zh-TW": "詞典第一次使用時需要連線下載，約 6 MB。請連接網路後重試。", "ja": "辞書は初回のみダウンロードが必要です（約 6 MB）。インターネットに接続して、もう一度お試しください。", "en": "The dictionary (about 6 MB) downloads the first time you use it. Connect to the internet and try again.", "ko": "사전은 처음 사용할 때 다운로드해야 합니다(약 6MB). 인터넷에 연결한 후 다시 시도하세요.", "es": "El diccionario (unos 6 MB) se descarga la primera vez que se usa. Conéctate a internet e inténtalo de nuevo.", "fr": "Le dictionnaire (environ 6 Mo) se télécharge à la première utilisation. Connectez-vous à Internet, puis réessayez.", "de": "Das Wörterbuch (etwa 6 MB) wird beim ersten Gebrauch geladen. Stelle eine Internetverbindung her und versuche es erneut.", "ru": "Словарь (около 6 МБ) загружается при первом использовании. Подключитесь к интернету и повторите попытку.", "pt": "O dicionário (cerca de 6 MB) é baixado no primeiro uso. Conecte-se à internet e tente novamente."}; for (const l in fail) L[l][K.length] = fail[l]; K.push('lFail');
+  L['zh-HK'] = [...L['zh-TW']]; L['zh-HK'][K.length - 1] = '詞典第一次使用時需要連線下載，約 6 MB。請連接網絡後重試。'; const o = {}; for (const l in L) o[l] = Object.fromEntries(K.map((k, i) => [k, L[l][i]])); return o;
 })();
 
 // 配色、字号、字体。颜色由三种底色算出，和安卓版一致；字体按需读取。
@@ -4290,7 +4385,7 @@ function shelfPage() {
   const clean = () => { free?.(); free = null; list?.stop?.(); list = null; };
   const go = i => { SHELF.top[SHELF.tab] = page.scrollTop; const d = Math.sign(i - SHELF.tab); SHELF.tab = i; draw(); if (!calm.matches && d) box.animate({ opacity: [0, 1], transform: [`translateX(${d * 28}px)`, 'none'] }, { duration: 220, easing: 'cubic-bezier(.3,.7,.2,1)' }); page.scrollTop = SHELF.top[i]; };
   const addMenu = e => picker(e.currentTarget, [[0, t('wHand'), 'Pen'], [1, t('wFile'), 'In']], -1, k => k ? pickFile() : nav({ tab: 1, view: 'add' }), { title: t('wAdd') });
-  const moreMenu = e => picker(e.currentTarget, [[3, t('gPick'), 'Check'], [1, t('wIn'), 'In'], [2, t('wOut'), 'Out']], -1, k => k === 1 ? pickFile() : k === 2 ? nav({ tab: 1, view: 'export', books: [] }) : (SHELF.tab = 0, marks = new Set(), draw()), { title: t('more') });
+  const moreMenu = e => picker(e.currentTarget, [...(hasLexicon() ? [[4, t('dict'), 'Book']] : []), [3, t('gPick'), 'Check'], [1, t('wIn'), 'In'], [2, t('wOut'), 'Out']], -1, k => k === 4 ? (LEXI.q = '', nav({ tab: 1, view: 'lexicon' })) : k === 1 ? pickFile() : k === 2 ? nav({ tab: 1, view: 'export', books: [] }) : (SHELF.tab = 0, marks = new Set(), draw()), { title: t('more') });
   function top() {
     if (marks) { const all = allBooks().map(b => b.name); return fill(headRow, h('div.shead', null, backKey(() => { marks = null; draw(); }), h('h1.bigt.grow', null, tf('wPicked', { n: marks.size })), btn('row', null, () => { marks = marks.size === all.length ? new Set() : new Set(all); draw(); }, h('span', { style: 'padding-right:8px' }, t('wPickAll')), h('span', { html: tickHtml(marks.size === all.length) })))); }
     fill(tabs, ['shelf', 'hist', 'fav'].map((k, i) => h('button.press', { role: 'tab', 'aria-selected': String(i === SHELF.tab), cls: i === SHELF.tab ? 'on' : '', onclick: () => i !== SHELF.tab && go(i) }, t(k)))); fill(headRow, h('div.shead', null, tabs, ib('Search', t('wFind'), () => nav({ tab: 1, view: 'find' })), ib('Plus', t('wAdd'), addMenu), ib('More', t('more'), moreMenu))); fitTabs();
@@ -4394,6 +4489,41 @@ function siftPage(r) {
   return { e: page, back() { if (picks) { picks = null; draw(); return true; } }, resize: () => tb?.redraw(), leave() { dead = true; off(); tb?.stop(); Player.stop(); } };
 }
 
+// ---- 软件自带的词典：能搜，也能按五十音一直往下翻。单个文件的那份网页太大放不下，没有这一页
+const LEXI = { q: '', open: -1, top: 0, n: 0 }, LEX_ORDER = 'vzadnroicsptue', hasLexicon = () => !!Store.dictionary;
+// 词性，如“他动词”“名词·サ变”；最多写三个
+const classesOf = e => { const l = tl('lPos'), both = e.kind.includes('I') && e.kind.includes('T'); return [...e.pos].map(c => LEX_ORDER.indexOf(c)).filter(i => i >= 0 && !(LEX_ORDER[i] === 'n' && e.pos.includes('z'))).sort((a, b) => a - b).slice(0, 3).map(i => !i && !both ? e.kind.includes('T') ? l[15] : e.kind.includes('I') ? l[14] : l[0] : l[i]).join(' / '); };
+const meaningsHtml = l => l.map((s, i) => { const f = [...s.flags].map(c => 'asvh'.indexOf(c)).filter(k => k >= 0).map(k => tl('lFlag')[k]).join('·'); return `<div>${l.length > 1 ? `<span class="dim">${i + 1}</span>&ensp;` : ''}${f ? `<span class="dim">(${esc(f)}) </span>` : ''}${esc(s.text)}</div>`; }).join('');
+// 一个词：写法、读音和音调、词性、意思。form 是课文里用的写法；full 时意思全部列出，还带上英文和别的写法
+function entryHtml(d, e, form = '', full = true) {
+  const w = d.word(e, form), i = Store.info(w), f = !form && e.kana && w.k.length ? Object.assign(Object.create(Object.getPrototypeOf(i)), i, { uk: true }) : i, mine = d.senses(e.n), en = d.english(e.n), rest = (bitsOf(w, f) ? f.k.slice(1) : f.k).join('・'), more = full ? [...new Set([...e.forms.filter(x => !w.k.includes(x)), ...e.all.filter(x => x !== w.y)])] : [], c = classesOf(e), same = !mine.length || JSON.stringify(mine) === JSON.stringify(en);
+  return `<div class="wd lxw"><span class="rl">${furiHtml(w, f, VIEW.acc)}</span>${circles(w, VIEW.acc)}${rest ? ` <small class="dim">${esc(rest)}</small>` : ''}</div>${c ? `<small class="dim">${esc(c)}</small>` : ''}<div class="mn lxm${full ? '' : ' few'}">${meaningsHtml(mine.length ? mine : en)}</div>${full && !same ? `<div class="mn lxe">${meaningsHtml(en)}</div>` : ''}${more.length ? `<div class="wd lxe">${esc(more.join('・'))}</div>` : ''}`;
+}
+const sayEntry = (d, e, form) => { const w = d.word(e, form); Player.say(Player.plain(w.y), Player.sound(w)); };
+function lexiconPage() {
+  const page = h('div.page.safe'), box = h('div'), bar = h('div'), side = h('div.lxs', { 'aria-hidden': 'true' }), ROWS = 'あかさたなはまやらわ'; let d = null, list = null, timer = 0, gone = false, ids = [], heads = [], base = 0, row = -1;
+  const inp = h('input', { value: LEXI.q, placeholder: t('lFind'), 'aria-label': t('dict'), type: 'search', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search', oninput: () => { LEXI.q = inp.value; clear.hidden = !inp.value; clearTimeout(timer); timer = setTimeout(() => draw(0), 160); }, onkeydown: v => { if (v.key === 'Enter' && !v.isComposing) { clearTimeout(timer); draw(0); inp.blur(); } } }), clear = btn('ib', t('wFindX'), () => { inp.value = LEXI.q = ''; clear.hidden = true; draw(0); inp.focus(); }, icon('Close', 16)); clear.hidden = !LEXI.q;
+  const show = i => { const k = ids[i]; return `<div class="lx press" data-n="${i}" role="button" tabindex="0">${entryHtml(d, d.m.entry(k), '', k === LEXI.open)}</div>`; };
+  // 全部有二十多万条，一次排不下（页面太高，浏览器画不全），一次只排一行假名；top 是从头数第几条
+  function draw(top) {
+    if (!d || gone) return; list?.stop(); list = null; const q = LEXI.q.trim(), often = PREF.get('lOften') !== false; if (top === 0) LEXI.open = -1; side.hidden = !!q; base = 0; row = -1;
+    if (q) { fill(bar); ids = d.search(q); if (!ids.length) return fill(box, h('p.empty', null, t('wFindN'))); }
+    else { ids = often ? d.m.common : { length: d.m.size }; const at = c => { const n = d.m.starts.get(c) ?? 0; if (!often) return n; let a = 0, b = ids.length; while (a < b) { const m = a + b >> 1; if (ids[m] < n) a = m + 1; else b = m; } return a; }; heads = [...ROWS].map(at); if (!often) { row = Math.max(0, heads.findLastIndex(x => x <= top)); base = heads[row]; ids = Array.from({ length: (heads[row + 1] ?? ids.length) - base }, (_, i) => base + i); } fill(bar, segments('lite', [t('lOften'), t('lAll')], often ? 0 : 1, i => { PREF.set('lOften', !i); draw(0); }, t('dict'))); bar.firstChild.classList.add('even'); }
+    list = blocks(page, [...ids], (_, i) => show(i), { size: 40, est: 92 }); fill(box, list, row >= 0 && row < ROWS.length - 1 && wide(ROWS[row + 1], () => draw(heads[row + 1])), !q && h('p.dim', { style: 'font-size:calc(12*var(--s));padding:16px 0' }, t('lFrom'))); touch(list, '.lx', e => { const i = +e.dataset.n, was = LEXI.open; sayEntry(d, d.m.entry(ids[i])); LEXI.open = was === ids[i] ? -1 : ids[i]; for (const x of list.querySelectorAll('.lx')) if (ids[+x.dataset.n] === was || x === e) x.innerHTML = entryHtml(d, d.m.entry(ids[+x.dataset.n]), '', ids[+x.dataset.n] === LEXI.open); });
+    if (top > base) jump(top); else page.scrollTop = 0; mark();
+  }
+  const jump = i => { if (row >= 0 && (i < base || i >= base + ids.length)) return draw(i); if (i === base) { page.scrollTop = 0; return; } const e = list.find(i - base); if (!e) return; const y = () => page.scrollTop += e.getBoundingClientRect().top - bar.getBoundingClientRect().bottom - 2; y(); requestAnimationFrame(() => { if (e.isConnected) y(); }); };
+  // 现在看到第几个词
+  const first = () => { if (!list) return 0; const y = bar.getBoundingClientRect().bottom + 3; let a = 0, b = list.children.length - 1; while (a < b) { const m = a + b >> 1; if (list.children[m].getBoundingClientRect().bottom <= y) a = m + 1; else b = m; } const k = [...(list.children[a]?.children || [])].findIndex(x => x.getBoundingClientRect().bottom > y); return base + a * 40 + Math.max(0, k); };
+  function mark() { if (side.hidden) return; LEXI.n = first(); const i = Math.max(0, heads.findLastIndex(x => x <= LEXI.n)); [...side.children].forEach((x, k) => x.classList.toggle('on', k === i)); }
+  fill(side, [...ROWS].map(c => h('span', null, c))); let was = -1; const slide = v => { const r = side.getBoundingClientRect(), i = clamp(Math.floor((v.clientY - r.top) / r.height * ROWS.length), 0, ROWS.length - 1); if (i !== was) { was = i; jump(heads[i]); } };
+  side.onpointerdown = v => { if (!list) return; v.preventDefault(); inp.blur(); was = -1; side.setPointerCapture(v.pointerId); slide(v); side.onpointermove = slide; }; side.onpointerup = side.onpointercancel = () => { side.onpointermove = null; };
+  let wait = 0; page.addEventListener('scroll', () => { wait ||= requestAnimationFrame(() => { wait = 0; mark(); }); }, { passive: true });
+  fill(page, h('div.wrap.lxp', null, h('div.stick.lxh', null, h('div.head', { cls: 'fbar' }, backKey(back), h('label.fbox', null, icon('Search', 19, 'dim'), inp, clear)), bar), box, side, h('div.room'))); fill(box, h('p.empty', null, t('lOpen'))); side.hidden = true;
+  Store.dictionary(LANG).then(x => { d = x; if (!gone) draw(LEXI.q ? 0 : LEXI.n); }, () => { if (!gone) fill(box, h('p.empty', null, t('lFail'))); });
+  return { e: page, ready() { if (!phone()) inp.focus({ preventScroll: true }); }, search: () => { inp.focus(); inp.select(); }, leave() { gone = true; clearTimeout(timer); list?.stop(); Player.stop(); } };
+}
+
 // 课页：单词、短句、文章、语法四页左右滑；手机有底栏和面板，电脑左边目录、右边朗读和设置。
 const eyeBtn = (words, done) => { const k = words ? 'wHide' : 'wHideT', items = (words ? ['wHideN', 'wHideM', 'wHideJ'] : ['wHideN', 'wOnlyJ', 'wHideT', 'wHideJ']).map((x, i) => [i, t(x)]), now = PREF.get(k, 0), b = btn('ib', items[now][1], () => picker(b, items, now, v => { PREF.set(k, v); done(); }, { title: t('wView') }), icon(now ? 'EyeOff' : 'Eye', 22)); if (now) b.classList.add('acc'); return b; };
 const openLesson = (c, aim, line) => { if (!c) return; if (homeOf(c) !== BUILT) Store.visit?.(c); nav({ tab: 1, view: 'lesson', book: homeOf(c), id: c.id, aim: aim ?? null, line: line || null }); };
@@ -4428,15 +4558,21 @@ function wordPop(w, x, y, more) {
 }
 // ---- 长按课文里的词：标出来，旁边弹出它在单词表里的意思
 function unitAt(ja, x, y) { const tw = document.createTreeWalker(ja, NodeFilter.SHOW_TEXT, { acceptNode: n => n.parentNode.closest('s,small') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT }), r = document.createRange(); let n = 0, best = null, near = 1e9, nodes = []; while (tw.nextNode()) { const d = tw.currentNode; nodes.push([d, n]); for (let i = 0; i < d.length; i++) { r.setStart(d, i); r.setEnd(d, i + 1); const b = r.getBoundingClientRect(), dx = x < b.left ? b.left - x : x > b.right ? x - b.right : 0, dy = y < b.top - 8 ? b.top - 8 - y : y > b.bottom ? y - b.bottom : 0, q = dx + dy * 3; if (q < near) { near = q; best = n + i; } } n += d.length; } return { at: best, range(a, b) { const s = nodes.findLast(([, m]) => m <= a), e = nodes.findLast(([, m]) => m < b); if (!s || !e) return null; r.setStart(s[0], a - s[1]); r.setEnd(e[0], Math.min(e[0].length, b - e[1])); return r; } }; }
-async function askWord(c, ja, line, x, y, lines = null) {
-  const segs = (lines || [line]).flatMap((s, i) => i && ja.dataset.gap?.split(',').includes('' + i) ? [{ text: '　', reading: '' }, ...s.show] : s.show), units = unitsOf(segs), hit = unitAt(ja, x, y); if (hit.at === null) return; let n = 0, at = 0; const from = units.map(u => { const v = n; n += u[0].length; return v; }); units.forEach((u, i) => { if (from[i] <= hit.at) at = i; });
-  const edges = edgesOf(units), found = await Store.gloss(c, units, at, i => edges[i] ?? true); let a, b; if (found.length) { a = found[0].from; b = found[0].to; } else { const nda = Gloss.nda(units, at); if (nda) { a = nda[0]; b = nda[1] + 1; } else { a = at; while (a > 0 && !edges[a]) a--; b = at + 1; while (b < units.length && !edges[b]) b++; } if (!/[\p{L}\p{N}]/u.test(units[at][0])) return; }
-  const r = hit.range(from[a], b < units.length ? from[b] : n), box = r?.getBoundingClientRect(), text = units.slice(a, b).map(u => u[0]).join(''); try { CSS.highlights.set('asked', new Highlight(r.cloneRange())); } catch (_) {}
+// into 有时意思直接写在那一块里，不另外弹出；at 是从第几个字查
+async function askWord(c, ja, line, x, y, lines = null, { into = null, at: from0 = null } = {}) {
+  const segs = (lines || [line]).flatMap((s, i) => i && ja.dataset.gap?.split(',').includes('' + i) ? [{ text: '　', reading: '' }, ...s.show] : s.show), units = unitsOf(segs), hit = unitAt(ja, x, y); if (from0 !== null) hit.at = from0; if (hit.at === null) return; let n = 0, at = 0; const from = units.map(u => { const v = n; n += u[0].length; return v; }); units.forEach((u, i) => { if (from[i] <= hit.at) at = i; });
+  const edges = edgesOf(units), edge = i => edges[i] ?? true, own1 = await Store.gloss(c, units, at, edge), nda = !own1.length && Gloss.nda(units, at), size = (x, y) => units.slice(x, y).reduce((n, u) => n + u[0].length, 0); let found = own1, dic = null, more = [], state = '';
+  // 书里没有的查软件自带的词典；书里的词占的地方更短时，如 人間 里的 人，用词典里那个完整的
+  const look = async () => { dic = await Store.dictionary(LANG); more = dic.m.look(units, at, edge); if (more.length && own1.length && size(more[0].from, more[0].to) > size(own1[0].from, own1[0].to)) found = []; if (found.length) more = []; };
+  if (Store.dictionary && !nda) { if (Store.dictionary.ready) await look().catch(() => {}); else if (own1.length) Store.dictionary(LANG).catch(() => {}); else state = 'lOpen'; }
+  let a, b; if (more.length) { a = more[0].from; b = more[0].to; } else if (found.length) { a = found[0].from; b = found[0].to; } else { if (nda) { a = nda[0]; b = nda[1] + 1; } else { a = at; while (a > 0 && !edges[a]) a--; b = at + 1; while (b < units.length && !edges[b]) b++; } if (!/[\p{L}\p{N}]/u.test(units[at][0])) return; }
+  let r, box, text; const light = () => { r = hit.range(from[a], b < units.length ? from[b] : n); box = r?.getBoundingClientRect(); text = units.slice(a, b).map(u => u[0]).join(''); try { CSS.highlights.set('asked', new Highlight(r.cloneRange())); } catch (_) {} }; light();
   let sent = line; if (lines) { let m = 0; for (const [i, s] of lines.entries()) { m += s.show.reduce((q, g) => q + g.text.length, 0) + (ja.dataset.gap?.split(',').includes('' + (i + 1)) ? 1 : 0); sent = s; if (hit.at < m) break; } }
-  const e = h('div.menu.lift.ask1', { role: 'dialog', 'aria-label': text }), rows = () => fill(e, !found.length && h('div', { style: 'padding:4px 6px' }, h('button.press.wd', { style: 'min-height:32px;padding:0;font-size:calc(18*var(--s))', onclick: () => Player.say(text) }, text), h('p.dim', { style: 'font-size:calc(14*var(--s))' }, t(text.startsWith('んで') ? 'gNda' : 'gNone'))),
+  const e = into || h('div.menu.lift.ask1', { role: 'dialog', 'aria-label': text }), rows = () => fill(e, more.map((x, i) => h('div.gfound.lxf', { cls: i ? 'line' : '', role: 'button', tabindex: 0, onclick: () => sayEntry(dic, x.entry, x.form), html: entryHtml(dic, x.entry, x.form, false) })), !found.length && !more.length && h('div', { style: 'padding:4px 6px' }, h('button.press.wd', { style: 'min-height:32px;padding:0;font-size:calc(18*var(--s))', onclick: () => Player.say(text) }, text), h('p.dim', { style: 'font-size:calc(14*var(--s))' }, t(text.startsWith('んで') ? 'gNda' : state || (Store.dictionary ? 'lNone' : 'gNone')))),
     found.map(({ word: w, also, chapter: ch }, i) => { const f = Store.info(w), star = !!Store.progress(w).star, o = also && also.y ? w.copy({ y: also.y, a: also.a || [] }) : w; return h('div.gfound', { cls: i ? 'line' : '' }, h('div.row', null, h('div.wd.grow', { role: 'button', tabindex: 0, onclick: () => Player.say(Player.plain(o.y), Player.sound(o)), style: 'font-size:calc(18*var(--s));line-height:1.8;cursor:pointer', html: `<span class="rl">${furiHtml(o, f, VIEW.acc)}</span>${circles(o, VIEW.acc)}` }), h('span', { html: starBtn(star), onclick: () => { Store.star(w); rows(); } })), h('div.mn', { style: 'font-size:calc(15*var(--s))' }, (w.t ? `[${w.t}] ` : '') + senseOf(w, f)), !w.faint && doubtOf(w) && h('small.acc.mn', null, doubtOf(w)), h('small.dim', { style: 'display:block' }, (ch && c && ch.book !== c.book ? ch.book + ' ' : '') + (ch ? Words.split(ch.name)[0] : ''))); }),
-    c && h('button.press.keep', { role: 'checkbox', 'aria-checked': String(Store.kept(sent)), onclick: () => { Store.keepLine(c, sent); rows(); } }, h('span.grow', null, t('fLine')), icon(Store.kept(sent) ? 'StarOn' : 'Star', 19, Store.kept(sent) ? 'acc' : 'dim'))); rows();
-  layer(e, () => { try { CSS.highlights.delete('asked'); } catch (_) {} }); const w = e.offsetWidth, hh = e.offsetHeight, q = box || { left: x, right: x, top: y, bottom: y }; e.style.left = clamp((q.left + q.right) / 2 - w / 2, 10, innerWidth - w - 10) + 'px'; e.style.top = (q.bottom + 8 + hh < innerHeight ? q.bottom + 8 : Math.max(8, q.top - hh - 16)) + 'px'; e.style.transformOrigin = '50% 0';
+    c && !into && h('button.press.keep', { role: 'checkbox', 'aria-checked': String(Store.kept(sent)), onclick: () => { Store.keepLine(c, sent); rows(); } }, h('span.grow', null, t('fLine')), icon(Store.kept(sent) ? 'StarOn' : 'Star', 19, Store.kept(sent) ? 'acc' : 'dim'))); rows();
+  let shut = false; const me = e.turn = (e.turn || 0) + 1; if (!into) layer(e, () => { shut = true; try { CSS.highlights.delete('asked'); } catch (_) {} }); const place = () => { if (into) return; const w = e.offsetWidth, hh = e.offsetHeight, q = box || { left: x, right: x, top: y, bottom: y }; e.style.left = clamp((q.left + q.right) / 2 - w / 2, 10, innerWidth - w - 10) + 'px'; e.style.top = (q.bottom + 8 + hh < innerHeight ? q.bottom + 8 : Math.max(8, q.top - hh - 16)) + 'px'; e.style.transformOrigin = '50% 0'; }; place();
+  if (state) { try { await look(); state = ''; } catch (_) { state = 'lFail'; } if (shut || me !== e.turn) return; if (more.length) { a = more[0].from; b = more[0].to; light(); e.setAttribute('aria-label', text); } rows(); place(); }
 }
 // ---- 短句和文章
 const textOf = c => c.id.startsWith('in/') ? c.text : c.poly ||= Words.polish(c.text || []), ENDS = '。！？…」』!?.,，、；：;:)）”';
@@ -4825,8 +4961,10 @@ function novelPage(r) {
     const text = all.slice(a, b).trim(), ja = Player.tongue(all, 'zh-CN') === 'ja', spot = { part, para: Math.max(0, i), char: i < 0 ? 0 : a }; let sent = null, c = null, segs = []; if (!text) return;
     if (ja) { try { await Store.lexicon(); } catch (_) {} let n = 0; segs = bits(Novels.read(line, Store.dict)).flatMap(g => g.reading ? [g] : [...g.text].map(x => ({ text: x, reading: '' }))).filter(g => { const k = n; n += g.text.length; return k >= a && k < b; }); const plain = segs.map(g => ({ text: g.text, reading: g.reading.replace(/^\?/, '') })); sent = new Words.Sentence([plain], '', { show: plain }); c = { id: 'n:' + v.id, list: '', book: v.title, name: v.title + ' ' + partName(v, part), type: 1, words: [], text: [sent] }; }
     if (dead) return; const vague = [...new Set(segs.filter(g => g.reading[0] === '?').map(g => `${g.text}(${g.reading.slice(1)})`))], body = h('div.heldp'), marked = () => v.marks.some(m => m.part === spot.part && m.para === spot.para && m.char === spot.char), done = () => s.close();
-    const paint = () => fill(body, h('div.ja', { cls: ja ? 'wd hasr' : '', lang: ja ? 'ja' : null, html: ja ? bitsHtml(segs) : esc(text) }), vague.length > 0 && h('p.acc', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, tf('wCheck', { l: vague.join('、') })), ja && h('p.dim', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, t('nHold')), h('div.opt4', { style: '--n:2;margin-top:10px' }, [['nFrom', () => { site = { part, para: spot.para, char: 0 }; done(); say(spot.para); }], ['nMark', () => { Cases.mark(v, { ...spot, text: text.slice(0, 60) }); paint(); draw(); }, marked()], sent && [Store.kept(sent) ? 'wUnstar' : 'wStar', () => { Store.keepLine(c, sent); paint(); }], ['nCopy', () => { navigator.clipboard?.writeText(text).catch(() => {}); done(); }]].filter(Boolean).map(([k, f, on]) => h('button.press.opt', { cls: on ? 'on' : '', onclick: f }, t(k)))));
-    const s = held = sheet(partName(v, part), '', body); const shutIt = s.close; s.close = q => { shutIt(q); held = null; drive(); }; paint(); if (ja) touch(body, '.ja', () => Player.say(text), (e, _, x, y) => askWord(c, e, sent, x, y));
+    const mean1 = h('div.heldm'), acts = h('div'), hint = ja && h('p.dim', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, t('nHold')); fill(body, h('div.ja', { cls: ja ? 'wd hasr' : '', lang: ja ? 'ja' : null, html: ja ? bitsHtml(segs) : esc(text) }), vague.length > 0 && h('p.acc', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, tf('wCheck', { l: vague.join('、') })), mean1, hint, acts); const paint = () => fill(acts, h('div.opt4', { style: '--n:2;margin-top:10px' }, [['nFrom', () => { site = { part, para: spot.para, char: 0 }; done(); say(spot.para); }], ['nMark', () => { Cases.mark(v, { ...spot, text: text.slice(0, 60) }); paint(); draw(); }, marked()], sent && [Store.kept(sent) ? 'wUnstar' : 'wStar', () => { Store.keepLine(c, sent); paint(); }], ['nCopy', () => { navigator.clipboard?.writeText(text).catch(() => {}); done(); }]].filter(Boolean).map(([k, f, on]) => h('button.press.opt', { cls: on ? 'on' : '', onclick: f }, t(k)))));
+    const s = held = sheet(partName(v, part), '', body); const shutIt = s.close; s.close = q => { shutIt(q); held = null; try { CSS.highlights.delete('asked'); } catch (_) {} drive(); }; paint(); if (!ja) return;
+    // 按住的那个词，意思直接写在句子下面；再按住别的词就换成那个
+    const ask = (e, x, y, k = null) => askWord(c, e, sent, x, y, null, { into: mean1, at: k }).then(() => { hint.hidden = mean1.childElementCount > 0; }); touch(body, '.ja', () => Player.say(text), (e, _, x, y) => ask(e, x, y)); await ask(body.querySelector('.ja'), 0, 0, clamp(at - a, 0, text.length - 1));
   }
   // ---- 朗读：念到哪一段，那一段变色，翻到那一页
   const mine = () => Cases.mine(Player.from, v.id), onNow = () => mine() && Player.on;
@@ -5052,7 +5190,7 @@ function settingsPage(r) {
       keys, group(t('wType'), choice(t('openK'), [[false, t('openKeep')], [true, t('openNew')]], G.openNew, v => G.put('openNew', v), { icon: 'Pen' }), flip(t('autonext'), G.autoNext, v => G.put('autoNext', v), { icon: 'Skip' }), choice(t('pos'), [[false, t('top')], [true, t('bottom')]], G.atBottom, v => G.put('atBottom', v), { icon: 'Frame' }), choice(t('phys'), t('physs').map((s, i) => [i, s]), G.phys, v => { G.phys = v; }, { icon: 'Keyboard' }), fold(t('keysH'), t('keysN'), { icon: 'Help' })), voice),
     h('div', null, sync, group(t('files'), line(t('import'), { icon: 'In', go: () => pickFile() }), line(t('export'), { icon: 'Out', go: () => nav({ tab: 1, view: 'export', books: [] }) }), first && line(t('cTitle'), { icon: 'Tick', go: () => nav({ tab: 1, view: 'check', book: first.name }) }), line(t('xPrompt'), { icon: 'Chat', go: () => nav({ tab: 3, view: 'prompt' }) })),
       group(t('about'), line(t('ver'), { icon: 'Info', value: VERSION }), line(t('author'), { icon: 'Person', value: 'GXGLoveYoimiya' }), site(t('blog'), BLOG, 'Home'), site(t('donate'), DONATE, 'Heart'), fold(t('log'), () => t('logP') + '\n\n' + G.log.join('\n'), { icon: 'Toc' }), INSTALL.ask && line(t('install'), { icon: 'Dock', go: () => { INSTALL.ask.prompt(); INSTALL.ask = null; refresh(); } })),
-      group('', line(t('lic'), { icon: 'Page', value: t('licV') }), site(t('font'), 'https://openfontlicense.org/', 'Letter', 'Zen Maru Gothic, LXGW 975 Yuan SC, Chiron GoRound TC, Resource Han Rounded KR, Nunito (OFL 1.1)'), site(t('dict'), 'https://www.edrdg.org/jmdict/j_jmdict.html', 'Book', 'JMdict (EDRDG), CC BY-SA 4.0'), site(t('dict'), 'https://github.com/Doublevil/JmdictFurigana', 'Book', 'JmdictFurigana, CC BY-SA 4.0'), site(t('dict'), 'https://clrd.ninjal.ac.jp/unidic/', 'Book', 'UniDic 202512 (The UniDic Consortium), BSD'), site(t('dict'), 'https://github.com/mifunetoshiro/kanjium', 'Book', 'Kanjium (Uros O.), CC BY-SA 4.0'), site(t('dict'), 'https://en.wiktionary.org/', 'Book', 'Wiktionary, CC BY-SA 4.0'), line(t('lic3'), { icon: 'Cards', note: t('lic3N'), go: () => nav({ tab: 3, view: 'lic' }) })))), h('div.room')));
+      group('', line(t('lic'), { icon: 'Page', value: t('licV') }), site(t('font'), 'https://openfontlicense.org/', 'Letter', 'Zen Maru Gothic, LXGW 975 Yuan SC, Chiron GoRound TC, Resource Han Rounded KR, Nunito (OFL 1.1)'), site(t('dict'), 'https://www.edrdg.org/jmdict/j_jmdict.html', 'Book', 'JMdict (EDRDG), CC BY-SA 4.0'), site(t('dict'), 'https://github.com/Doublevil/JmdictFurigana', 'Book', 'JmdictFurigana, CC BY-SA 4.0'), site(t('dict'), 'https://clrd.ninjal.ac.jp/unidic/', 'Book', 'UniDic 202512 (The UniDic Consortium), BSD'), site(t('dict'), 'https://github.com/mifunetoshiro/kanjium', 'Book', 'Kanjium (Uros O.), CC BY-SA 4.0'), site(t('dict'), 'https://www.wiktionary.org/', 'Book', 'Wiktionary (kaikki.org), CC BY-SA 4.0'), line(t('lic3'), { icon: 'Cards', note: t('lic3N'), go: () => nav({ tab: 3, view: 'lic' }) })))), h('div.room')));
   const off = Sync.on(() => drawSync()); return { e: page, ready: () => { page.scrollTop = setTop; }, leave() { setTop = page.scrollTop; off?.(); } };
 }
 const errText = k => ({ cors: 'kCors', mixed: 'kMixed', auth: 'kAuth', offline: 'kOffline', address: 'kAddress', http: 'syncfail', newer: 'kNewer', signin: 'kSignin', popup: 'kPopup' })[k] ? t(({ cors: 'kCors', mixed: 'kMixed', auth: 'kAuth', offline: 'kOffline', address: 'kAddress', http: 'syncfail', newer: 'kNewer', signin: 'kSignin', popup: 'kPopup' })[k]) : '';
@@ -5082,7 +5220,7 @@ function promptPage() { const page = h('div.page.tone.safe.edit'), std = t('wPM'
 // 页面的切换、底栏、快捷键、拖放文件和启动。
 const VERSION = DATA.version, STACK = [], INSTALL = { ask: null }; let ROUTE = { tab: 0 }, PAGE = null;
 const viewEl = document.getElementById('view'), barEl = document.getElementById('bar');
-const VIEWS = { book: bookPage, lesson: lessonPage, find: findPage, sift: siftPage, study: studyPage, link: linkPage, dict: dictPage, add: addPage, edit: editPage, move: movePage, bind: bindPage, novel: novelPage, import: importPage, export: exportPage, check: checkPage };
+const VIEWS = { book: bookPage, lesson: lessonPage, find: findPage, lexicon: lexiconPage, sift: siftPage, study: studyPage, link: linkPage, dict: dictPage, add: addPage, edit: editPage, move: movePage, bind: bindPage, novel: novelPage, import: importPage, export: exportPage, check: checkPage };
 const depth = r => !r.view ? 0 : { book: 1, find: 1, lesson: 2, sift: 3 }[r.view] || 4;
 const make = r => r.view ? r.tab === 3 ? settingsPage(r) : VIEWS[r.view](r) : [practicePage, shelfPage, statsPage, settingsPage][r.tab](r);
 // 旧的一页滑走后马上拆掉，同一时刻最多两页
