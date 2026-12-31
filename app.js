@@ -3723,6 +3723,15 @@ const Tongue = (() => {
       return new Map(l.length === ids.length ? ids.map((i, n) => [i, l[n].trim()]).filter(x => x[1]) : []);
     } catch (_) { return new Map(); }
   }
+  // 只看一段时用的翻译网页，打开就有译文；from 是书的语言，那一家不认的语言是空的
+  const PAGES = ['google', 'deepl', 'baidu', 'microsoft'], BAIDU = { zh: 'zh', ja: 'jp', en: 'en', ko: 'kor', es: 'spa', fr: 'fra', de: 'de', ru: 'ru', pt: 'pt', it: 'it' };
+  function page(kind, from, to, text) {
+    const hant = to === 'zh-TW' || to === 'zh-HK', x = encodeURIComponent(kind === 'deepl' ? text.replaceAll('/', '\\/') : text);
+    if (kind === 'google') return `https://translate.google.com/?sl=${from === 'zh' ? 'zh-CN' : from || 'auto'}&tl=${hant ? 'zh-TW' : to}&op=translate&text=${x}`;
+    if (kind === 'microsoft') return `https://www.bing.com/translator?from=${from === 'zh' ? 'zh-Hans' : from || 'auto-detect'}&to=${hant ? 'zh-Hant' : to === 'zh-CN' ? 'zh-Hans' : to}&text=${x}`;
+    if (kind === 'deepl') return from && `https://www.deepl.com/translator#${from}/${hant ? 'zh-hant' : { 'zh-CN': 'zh-hans', en: 'en-us', pt: 'pt-br' }[to] || to}/${x}`;
+    const a = BAIDU[from], b = hant ? 'cht' : BAIDU[to.split('-')[0]]; return a && b ? `https://fanyi.baidu.com/#${a}/${b}/${x}` : '';
+  }
   // 出错的原因：key 没设置好、much 太频繁、spent 额度用完、place 这个地区不能用，别的是 net
   const fault = (code, s) => code === 402 || code === 456 || s.includes('403001') || s.includes('Daily Limit Exceeded') ? 'spent' : code === 429 || s.includes('Rate Limit Exceeded') ? 'much' : s.includes('location is not supported') ? 'place' : [401, 403, 404].includes(code) || s.includes('API key') || s.includes('API_KEY') ? 'key' : 'net';
   // ---- 交给 AI 或翻译软件：一段一行，前面写 [第几章.第几段]，章名是第 0 段；译文照样带着编号回来
@@ -3740,7 +3749,7 @@ const Tongue = (() => {
       else if (!l || l.startsWith('```') || l[0] === '@') { if (at && !now() && tail) put(tail); if (at && now()) { at = null; tail = ''; } }
       else if (at) tail = (tail + ' ' + l).trim(); }
     if (at && !now()) put(tail); for (const [c, m] of out) { for (const [i, x] of m) if (!x) m.delete(i); if (!m.size) out.delete(c); } return out; }
-  return { BOX, sheaf, mark, marked, gather, MODEL, AHEAD, guess, plan, body, read, fault, KINDS, ready, address, call, take };
+  return { PAGES, page, BOX, sheaf, mark, marked, gather, MODEL, AHEAD, guess, plan, body, read, fault, KINDS, ready, address, call, take };
 })();
 if (typeof module !== 'undefined') Object.assign(globalThis, { Tongue });
 
@@ -3750,19 +3759,19 @@ const Player = (() => {
   const get = (k, d) => Store.prefs.get(k, d), tell = () => hears.forEach(f => f());
   const later = (f, ms) => { const me = turn; timers.push(setTimeout(() => { if (me === turn) f(); }, ms)); };
   const plain = s => s.replace(/[~～〜…]/g, '').trim() || s;
-  const tongue = (s, ui) => /[\uAC00-\uD7A3]/.test(s) ? 'ko' : /[\u3041-\u30FA]/.test(s) ? 'ja' : /[\u4E00-\u9FFF]/.test(s) ? ui.startsWith('zh') || ui === 'ja' ? ui : 'zh-CN' : /[\u0400-\u04FF]/.test(s) ? 'ru' : /^(zh|ja|ko|ru)/.test(ui) ? 'en' : ui;
+  const tongue = (s, ui) => /[\uAC00-\uD7A3]/.test(s) ? 'ko' : /[\u3041-\u30FA]/.test(s) ? 'ja' : /[\u4E00-\u9FFF]/.test(s) ? ui.startsWith('zh') || ui === 'ja' ? ui : 'zh-CN' : /[\u0400-\u04FF]/.test(s) ? ui === 'uk' ? ui : 'ru' : /^(zh|ja|ko|ru)/.test(ui) ? 'en' : ui;
   const synth = window.speechSynthesis || null, voices = () => synth ? synth.getVoices() : [];
   // 声音列表有的浏览器要等一会儿才有
   let ready = null; const wait = () => ready ||= new Promise(ok => { if (!synth || voices().length) return ok(); synth.addEventListener('voiceschanged', () => ok(), { once: true }); setTimeout(ok, 1500); });
   const ofLang = l => voices().filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(l.toLowerCase().slice(0, 2))).sort((a, b) => b.localService - a.localService || a.name.localeCompare(b.name));
   function hush() { turn++; P0.solo = null; timers.forEach(clearTimeout); timers = []; if (synth && (synth.speaking || synth.pending)) synth.cancel(); utter = null; if (tape) { tape.onended = tape.onerror = null; tape.pause(); tape.removeAttribute('src'); tape.load(); tape = null; } if (held) { Store.sounds.free(held); held = null; } }
-  async function speak(text, meaning, sound, done) {
+  async function speak(text, meaning, sound, done, book = '') {
     const me = turn;
     if (!meaning && sound && get('sound', true) && Store.sounds.has(sound)) {
       const url = await Store.sounds.url(sound).catch(() => ''); if (me !== turn) { if (url) Store.sounds.free(sound); return; }
       if (url) { held = sound; const a = tape = new Audio(url), end = ok => { if (tape !== a) return; tape = null; if (held === sound) { Store.sounds.free(sound); held = null; } if (me !== turn) return; ok ? done(true) : speak(text, false, '', done); }; a.playbackRate = P0.rate; a.preservesPitch = true; a.onplaying = () => { a.onplaying = null; if (me === turn) roll(a.duration * 1000); }; a.onended = () => end(true); a.onerror = () => end(false); a.play().catch(e => { if (e.name !== 'AbortError') end(false); }); return; }
     }
-    const lang = meaning ? tongue(text, LANG) : 'ja'; await wait(); if (me !== turn) return; const l = ofLang(lang), want = get('vVoice', ''), v = lang === 'ja' && l.find(x => x.voiceURI === want) || l[0];
+    const lang = meaning ? tongue(text, !book ? LANG : book !== 'zh' ? book : LANG.startsWith('zh') ? LANG : 'zh-CN') : 'ja'; await wait(); if (me !== turn) return; const l = ofLang(lang), want = get('vVoice', ''), v = lang === 'ja' && l.find(x => x.voiceURI === want) || l[0];
     if (!synth || !v && voices().length || !v && lang === 'ja') { if (lang === 'ja') { if (Date.now() - warned > 8000) { warned = Date.now(); sheet(t('vNone'), '', h('p', { style: 'line-height:1.65' }, t('vNoneW'))); } } else toast(t('pFail')); return done(false); }
     const u = utter = new SpeechSynthesisUtterance(text); if (v) u.voice = v; u.lang = v ? v.lang : 'ja-JP'; u.rate = P0.rate; let over = false; u.onstart = () => { if (me === turn && !meaning) roll(0); }; const end = ok => { if (over || me !== turn) return; over = true; done(ok); };
     u.onend = () => end(true); u.onerror = e => { if (e.error !== 'canceled' && e.error !== 'interrupted') { if (e.error !== 'not-allowed') toast(t('pFail')); end(false); } }; synth.speak(u); if (synth.paused) synth.resume();
@@ -3798,7 +3807,7 @@ const Player = (() => {
   function take(id, l) { if (id === P0.from && l.length === clips.length && l.every((x, i) => ['key', 'jp', 'm', 's'].every(k => x[k] === clips[i][k]))) return; const i = id === P0.from ? l.findIndex(x => x.key === P0.now) : -1; P0.pause(true); P0.from = id; clips = l; arrange(P0.shuffle, i >= 0 ? i : P0.shuffle ? Math.floor(Math.random() * l.length) : 0); }
   function go(to) { P0.at = clamp(to, 0, order.length - 1); P0.round = 0; if (P0.on) { hush(); run(); } tell(); }
   function start() { hush(); P0.on = true; run(); }
-  function run() { const c = clips[order[P0.at]]; if (!c) return P0.pause(); turn++; const d = !!P0.paper, me = turn, mean = d && get('dVoice', 0) === 1 && !!c.m; tell(); session(); speak(mean ? c.m : c.jp, mean || c.free, c.s, ok => { if (me !== turn) return; if (!ok) return P0.pause(); later(() => next(d), d ? get('dGap', 3) * 1000 : c.long ? 150 : 700); }); }
+  function run() { const c = clips[order[P0.at]]; if (!c) return P0.pause(); turn++; const d = !!P0.paper, me = turn, mean = d && get('dVoice', 0) === 1 && !!c.m; tell(); session(); speak(mean ? c.m : c.jp, mean || c.free, c.s, ok => { if (me !== turn) return; if (!ok) return P0.pause(); later(() => next(d), d ? get('dGap', 3) * 1000 : c.long ? 150 : 700); }, mean ? '' : c.lang); }
   async function next(d) {
     if (d && P0.round + 1 < get('dTimes', 2)) { P0.round++; return run(); } P0.round = 0; const novel = P0.from.startsWith(Cases.SAY), end = novel ? 2 : P0.end; if (!d && end === 3) return run(); const s = clips[order[P0.at]].s; if (!d && s && get('sound', true) && Store.sounds.has(s)) while (P0.at < order.length - 1 && clips[order[P0.at + 1]].s === s) P0.at++;
     if (P0.at < order.length - 1) { P0.at++; run(); } else if (d) P0.check(); else if (end === 1) { arrange(P0.shuffle, P0.shuffle ? Math.floor(Math.random() * clips.length) : 0); run(); }
@@ -4473,15 +4482,15 @@ function keyChart() {
 }
 
 // 日文怎么画：注音、音调、单词的一行和一段课文。都拼成 HTML 文字，长列表里最省。
-const cps = s => [...s].length, wide1 = s => [...s].reduce((n, c) => n + (c < '\x80' ? .6 : 1), 0);
+const cps = s => [...s].length, wide1 = s => [...s].reduce((n, c) => n + (c < '\x80' ? .6 : 1), 0), slim = s => [...s].reduce((n, c) => n + (c < '\x80' ? /[.,:;'!]/.test(c) ? .25 : .5 : 1), 0);
 // 注音永远在汉字正中间：比汉字宽时先伸到旁边，再压窄，最后才让出空
-const spare = (kanji, ruby, sp) => ruby === null ? sp * .5 : Math.max((kanji - ruby) / 2 - sp * .4, -sp * .2);
+const spare = (kanji, ruby, sp) => ruby === null ? Math.min(sp * .5, kanji / 2 - sp * .1) : Math.max((kanji - ruby) / 2 - sp * .4, -sp * .2);
 function seat(k, r, left, right) { const sq = clamp((k + 2 * Math.min(left, right)) / r, .66, 1), over = (r * sq - k) / 2; return [sq, Math.max(0, over - left), Math.max(0, over - right)]; }
 // l 是 [文字, 读音, 附加类名] 的列表；sp 是注音对汉字的大小
 function rubyHtml(l, sp = .5, extra = null) {
-  const free = x => !x ? sp * .4 : spare(cps(x[0]), x[1] ? cps(x[1]) * sp : null, sp); let o = '';
+  const free = x => !x ? sp * .4 : spare(slim(x[0]), x[1] ? cps(x[1]) * sp : null, sp); let o = '';
   l.forEach((x, i) => { const [s, r, c] = x, e = extra && extra[i] || ''; if (!r) { o += e || c ? `<span class="${e ? 'kb ' : ''}${c || ''}">${esc(s)}${e}</span>` : esc(s); return; }
-    const [q, a, b] = seat(cps(s), cps(r) * sp, free(l[i - 1]), free(l[i + 1])); o += `<span class="ru ${c || ''}"${q < 1 || a || b ? ` style="--sq:${q.toFixed(3)};margin:0 ${b.toFixed(2)}em 0 ${a.toFixed(2)}em"` : ''}>${esc(s)}<s>${esc(r)}</s>${e}</span>`; });
+    const [q, a, b] = seat(slim(s), cps(r) * sp, free(l[i - 1]), free(l[i + 1])); o += `<span class="ru ${c || ''}"${q < 1 || a || b ? ` style="--sq:${q.toFixed(3)};margin:0 ${b.toFixed(2)}em 0 ${a.toFixed(2)}em"` : ''}>${esc(s)}<s>${esc(r)}</s>${e}</span>`; });
   return o;
 }
 const segsHtml = l => rubyHtml(l.map(g => [g.text, g.reading]));
@@ -5052,7 +5061,7 @@ const Cases = (() => {
       if (n) { v.both = true; await save(v); } return n; },
     // 书是哪种语言，从最长的一章中间取一段来认
     async tongue(v) { const l = (await C.lines(v.id, v.sizes.indexOf(Math.max(...v.sizes)))).map(Novels.plain).filter(x => x.trim()); return Tongue.guess(l.slice(Math.floor(l.length / 3)).slice(0, 80).join('\n').slice(0, 6000)); },
-    clips: l => l.flatMap((s, i) => { const x = Novels.plain(s); return /[\p{L}\p{N}]/u.test(x) ? cut(x, i).map(([key, jp]) => ({ key, jp, m: '', s: '', free: true, long: true, show: jp })) : []; }),
+    clips: l => { const lang = Tongue.guess(l.map(Novels.plain).filter(x => x.trim()).slice(0, 60).join('\n').slice(0, 6000)); return l.flatMap((s, i) => { const x = Novels.plain(s); return /[\p{L}\p{N}]/u.test(x) ? cut(x, i).map(([key, jp]) => ({ key, jp, m: '', s: '', free: true, lang, long: true, show: jp })) : []; }); },
     async after(from, by = 1) { const [id, n] = from.slice(SAY.length).split('/'), v = get(id); if (!v) return null; for (let i = +n + by; i >= 0 && i < v.names.length; i += by) { const l = C.clips(await C.lines(id, i)); if (l.length) return [C.key(id, i), l]; } return null; },
     // 系统播放控件上的两行字和封面
     async card(from) { const [id, n] = from.slice(SAY.length).split('/'), v = get(id); if (!v) return null; const c = partName(v, +n), b = v.cover && await C.picture(v.id, v.cover); return { title: c || v.title, artist: [c && c !== v.title && v.title, v.author].filter(Boolean).join(' · '), album: v.title, pic: b || null }; },
@@ -5081,7 +5090,7 @@ const Speaker = (() => {
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ all, kind })); localStorage.removeItem(OLD); } catch (_) {} };
   const S1 = {
     // DeepL 不许网页直接连
-    KINDS: Tongue.KINDS.filter(k => k !== 'deepl'), get kind() { return kind; }, at: k => all[k] || { kind: k, key: '', place: '', model: '' }, get ready() { return Tongue.ready(S1.at(kind)); }, name: k => k === 'gemini' ? 'Gemini' : t('nSv_' + k),
+    KINDS: Tongue.KINDS.filter(k => k !== 'deepl'), get kind() { return kind; }, at: k => all[k] || { kind: k, key: '', place: '', model: '' }, get ready() { return Tongue.ready(S1.at(kind)); }, name: k => ({ gemini: 'Gemini', deepl: 'DeepL' })[k] || t('nSv_' + k),
     use(c) { all[c.kind] = c; kind = c.kind; save(); }, drop(k) { delete all[k]; if (kind === k) kind = Object.keys(all)[0] || 'google'; save(); },
     // 译几段；拦下不给译的那一段是空的
     async say(title, from, to, before, items) {
@@ -5133,7 +5142,7 @@ const SERIF = l => (l === 'ja' ? '"Yu Mincho","Hiragino Mincho ProN","Noto Serif
 function novelPage(r) {
   const v = Cases.get(r.id), page = h('div.page.rd'); if (!v) { setTimeout(home1); return { e: page, leave() {} }; }
   const id = k => v.kind === 1 && OWN.has(k) ? k + '.1' : k, get = k => PREF.get(id(k), k === 'nRoll' && v.kind === 1 ? 1 : USUAL[k]), put1 = (k, x) => PREF.set(id(k), x), box = h('div.rdbox', { tabindex: -1 }), fName = h('span.grow'), fPage = h('span'), fAll = h('span'), foot = h('div.rdfoot', null, fName, fPage, fAll), top = h('div.lhead.safe'), low = h('div.lbar'), navs = h('div.navs.lift.rdkeys'); low.append(navs); page.append(top, h('div.rdmid', null, box, foot), low);
-  let site = { part: clamp(v.part, 0, v.names.length - 1), para: v.para, char: v.char }, secs = [], leaf = 0, W = 0, bars = false, panel = 0, tab = 0, tocTab = 0, seek = false, kept = false, auto = false, held = null, dead = false, job = 0, lang = 'zh-CN', heldAt = 0, from0 = null, some = false, news = '', labor = 0; const drafts = new Map(), foreign = () => from0 !== null && from0 !== LANG.split('-')[0], to = () => v.both && foreign() ? LANG : '', able = () => foreign() && (some || Speaker.ready), own = p => [...p.childNodes].filter(n => !n.classList?.contains('alt')).map(n => n.textContent).join(''); const texts = new Map(), GAP = 40, rolls = () => get('nRoll') === 1, still = () => calm.matches || get('nRoll') === 3, lamp = glow();
+  let site = { part: clamp(v.part, 0, v.names.length - 1), para: v.para, char: v.char }, secs = [], leaf = 0, W = 0, bars = false, panel = 0, tab = 0, tocTab = 0, seek = false, kept = false, auto = false, held = null, dead = false, job = 0, lang = 'zh-CN', heldAt = 0, from0 = null, some = false, news = '', labor = 0; const drafts = new Map(), foreign = () => from0 !== null && from0 !== LANG.split('-')[0], to = () => v.both && foreign() ? LANG : '', own = p => [...p.childNodes].filter(n => !n.classList?.contains('alt')).map(n => n.textContent).join(''); const texts = new Map(), GAP = 40, rolls = () => get('nRoll') === 1, still = () => calm.matches || get('nRoll') === 3, lamp = glow();
   const lines = async i => { if (!texts.has(i)) { texts.set(i, await Cases.lines(v.id, i)); if (texts.size > 5) for (const k of texts.keys()) if (Math.abs(k - i) > 2) { texts.delete(k); break; } } return texts.get(i); };
 
   // 一章的内容。中文段首空两格，日文空一格；日文的对话不空
@@ -5154,7 +5163,7 @@ function novelPage(r) {
   function fillIn(part, m) { const s = secs.find(s => s.chap === part); if (!s) return; const me = now(), p = paraOf(me, site.para), y = p?.getBoundingClientRect().top; for (const e of s.children) { const i = +e.dataset.i; if (m.has(i)) under(e, m.get(i)); }
     if (rolls()) { if (p) box.scrollTop += p.getBoundingClientRect().top - y; lastY = null; more(); } else if (s === secs[0]) { s.n = pages(s); if (p && !from) { leaf = site.para || site.char ? clamp(pageAt(s, place(p, site.char).left), 0, s.n - 1) : 0; s.style.transition = ''; s.style.transform = `translateX(${-leaf * (W + GAP)}px)`; } } told(); }
   const said = k => { if (news === k) return; news = k; fill(fName, k && (k === 'nTrDo' ? h('span', null, t(k)) : h('button.acc', { onclick: () => k === 'nTrKey' ? askKey() : work() }, t(k)))); foot.classList.toggle('told', !!k); };
-  const askKey = () => translateSheet(v, site.part, async got => { if (got) { some = true; drafts.clear(); } else if (!Speaker.ready && v.both && !await Cases.drafted(v.id, LANG)) { v.both = false; Cases.keep(v, {}); } if (dead) return; lay(); if (panel) drawPanel(true); work(); }, null, true);
+  const askKey = () => translateSheet(v, site.part, async got => { if (got) { some = true; drafts.clear(); } else if (!Speaker.ready && v.both && !await Cases.drafted(v.id, LANG)) { v.both = false; Cases.keep(v, {}); } if (dead) return; lay(); if (panel) drawPanel(true); work(); }, null, Speaker.ready);
   async function work() {
     const me = ++labor, on = () => me === labor && !dead; if (!to()) return said(''); if (!Speaker.ready) return said(''); let quick = true, last = [];
     try { while (on()) {
@@ -5187,7 +5196,7 @@ function novelPage(r) {
   // 从 site 那里重新排
   async function lay(way = 0) { dress();
     const me = ++job, i = site.part, l = await lines(i), s = await section(i, l); if (me !== job || dead) return s.free(); dress(); secs.forEach(drop); secs = [s]; box.append(s);
-    if (rolls()) { box.scrollTop = 0; await more(); if (me !== job || dead) return; const p = site.para || site.char ? paraOf(s, site.para) : s; box.scrollTop += (site.char ? place(p, site.char) : p.getBoundingClientRect()).top - box.getBoundingClientRect().top; }
+    if (rolls()) { squeeze(s); box.scrollTop = 0; await more(); if (me !== job || dead) return; const p = site.para || site.char ? paraOf(s, site.para) : s; box.scrollTop += (site.char ? place(p, site.char) : p.getBoundingClientRect()).top - box.getBoundingClientRect().top; }
     else { W = box.clientWidth; s.style.columnWidth = W + 'px'; s.n = pages(s); leaf = site.char === Infinity ? s.n - 1 : site.para || site.char ? clamp(pageAt(s, place(paraOf(s, site.para), site.char).left), 0, s.n - 1) : 0; s.style.transform = `translateX(${-leaf * (W + GAP)}px)`; if (site.char === Infinity) site = siteNow(s); if (way && !still()) s.animate({ transform: [`translateX(${-(leaf - way) * (W + GAP)}px)`, `translateX(${-leaf * (W + GAP)}px)`] }, { duration: 220, easing: 'cubic-bezier(.3,.7,.2,1)' }); squeeze(s); }
     told(); lit();
   }
@@ -5237,7 +5246,9 @@ function novelPage(r) {
     const text = all.slice(a, b).trim(), ja = Player.tongue(all, 'zh-CN') === 'ja', spot = { part, para: Math.max(0, i), char: i < 0 ? 0 : a }; let sent = null, c = null, segs = []; if (!text) return;
     if (ja) { try { await Store.lexicon(); } catch (_) {} let n = 0; segs = bits(Novels.read(line, Store.dict, Store.lex)).flatMap(g => g.reading ? [g] : [...g.text].map(x => ({ text: x, reading: '' }))).filter(g => { const k = n; n += g.text.length; return k >= a && k < b; }); const plain = segs.map(g => ({ text: g.text, reading: g.reading.replace(/^\?/, '') })); sent = new Words.Sentence([plain], '', { show: plain }); c = { id: 'n:' + v.id, list: '', book: v.title, name: v.title + ' ' + partName(v, part), type: 1, words: [], text: [sent] }; }
     if (dead) return; const vague = [...new Set(segs.filter(g => g.reading[0] === '?').map(g => `${g.text}(${g.reading.slice(1)})`))], body = h('div.heldp'), marked = () => v.marks.some(m => m.part === spot.part && m.para === spot.para && m.char === spot.char), done = () => s.close();
-    const mean1 = h('div.heldm'), acts = h('div'), hint = ja && h('p.dim', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, t('nHold')); fill(body, h('div.ja', { cls: ja ? 'wd hasr' : '', lang: ja ? 'ja' : null, html: ja ? bitsHtml(segs) : esc(text) }), vague.length > 0 && h('p.acc', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, tf('wCheck', { l: vague.join('、') })), mean1, hint, acts); const paint = () => fill(acts, h('div.opt4', { style: '--n:2;margin-top:10px' }, [['nFrom', () => { site = { part, para: spot.para, char: 0 }; done(); say(spot.para); }], ['nMark', () => { Cases.mark(v, { ...spot, text: text.slice(0, 60) }); paint(); draw(); }, marked()], sent && [Store.kept(sent) ? 'wUnstar' : 'wStar', () => { Store.keepLine(c, sent); paint(); }], ['nCopy', () => { navigator.clipboard?.writeText(text).catch(() => {}); done(); }]].filter(Boolean).map(([k, f, on]) => h('button.press.opt', { cls: on ? 'on' : '', onclick: f }, t(k)))));
+    // 翻译的是整段；太长的只翻按住的那一句
+    const pages = foreign() ? Tongue.PAGES.map(k => [k, Tongue.page(k, from0 || '', LANG, all.length > 1500 ? text.slice(0, 1500) : all)]).filter(x => x[1]) : [];
+    const mean1 = h('div.heldm'), acts = h('div'), hint = ja && h('p.dim', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, t('nHold')); fill(body, h('div.ja', { cls: ja ? 'wd hasr' : '', lang: ja ? 'ja' : null, html: ja ? bitsHtml(segs) : esc(text) }), vague.length > 0 && h('p.acc', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, tf('wCheck', { l: vague.join('、') })), mean1, hint, acts); const paint = () => fill(acts, h('div.opt4', { style: '--n:2;margin-top:10px' }, [['nFrom', () => { site = { part, para: spot.para, char: 0 }; done(); say(spot.para); }], ['nMark', () => { Cases.mark(v, { ...spot, text: text.slice(0, 60) }); paint(); draw(); }, marked()], sent && [Store.kept(sent) ? 'wUnstar' : 'wStar', () => { Store.keepLine(c, sent); paint(); }], pages.length > 0 && ['nTrPara', e => picker(e.currentTarget, pages.map(([k]) => [k, Speaker.name(k)]), '', k => window.open(pages.find(x => x[0] === k)[1], '_blank', 'noopener'))], ['nCopy', () => { navigator.clipboard?.writeText(text).catch(() => {}); done(); }]].filter(Boolean).map(([k, f, on]) => h('button.press.opt', { cls: on ? 'on' : '', onclick: f }, t(k)))));
     const s = held = sheet(partName(v, part), '', body); const shutIt = s.close; s.close = q => { shutIt(q); held = null; try { CSS.highlights.delete('asked'); } catch (_) {} drive(); }; paint(); if (!ja) return;
     // 按住的那个词，意思直接写在句子下面；再按住别的词就换成那个
     const ask = (e, x, y, k = null) => askWord(c, e, sent, x, y, null, { into: mean1, at: k }).then(() => { hint.hidden = mean1.childElementCount > 0; }); touch(body, '.ja', () => Player.say(text), (e, _, x, y) => ask(e, x, y)); await ask(body.querySelector('.ja'), 0, 0, clamp(at - a, 0, text.length - 1));
@@ -5303,7 +5314,7 @@ function novelPage(r) {
     // 单手模式只有左右翻页时有用
     const one = (e, off) => { e.disabled = !!off; return e; };
     const body = tab === 1 ? h('div.opt4', { style: '--n:2;margin-top:14px', role: 'radiogroup' }, fonts.map(([k, s]) => h('button.press.opt', { role: 'radio', 'aria-checked': String(k === f), cls: k === f ? 'on' : '', style: 'min-height:64px;font-size:calc(15*var(--s))', onclick: () => { set('nFont', k); again(); } }, h('span', { style: `display:block;font-size:1.3em;font-family:${k === 'serif' ? SERIF(lang) : k === 'round' ? stack('own', lang) : k ? `"own-${k}",${SYS}` : 'system-ui,sans-serif'}` }, '永あ'), s)))
-      : tab === 2 ? [h('div.setr', null, row(t('nAuto'), h('div.row', { style: 'gap:10px' }, slide('nAuto', 0, 9, 1, () => '', x => { put1('nAuto', x); draw(); again(); }), h('button.press.opt', { cls: auto ? 'on' : '', style: 'padding:0 14px;white-space:nowrap;flex:none', onclick: () => { auto = !auto; if (auto) { Player.pause(); bars = false; setPanel(0); } wake(); draw(); again(); } }, t(auto ? 'nStop' : 'nStart') + (rolls() ? '' : ' · ' + tf('dSec', { n: secs1() }))))), chips(t('ruby'), 'nRuby', tl('nRubys')), get('nRuby') === 1 && h('small.dim.full', null, t('nRubyN')), chips(t('nAwake'), 'nAwake', tl('nAwakes'))), one(flip(t('nBoth'), !!v.both && able(), x => { v.both = x; Cases.keep(v, {}); lay(); work(); }), !able()), one(flip(t('nHand'), get('nHand') === 1, x => { put1('nHand', +x); }), rolls()), one(flip(t('nInfo'), get('nInfo') === 1, x => { put1('nInfo', +x); told(); }))]
+      : tab === 2 ? [h('div.setr', null, row(t('nAuto'), h('div.row', { style: 'gap:10px' }, slide('nAuto', 0, 9, 1, () => '', x => { put1('nAuto', x); draw(); again(); }), h('button.press.opt', { cls: auto ? 'on' : '', style: 'padding:0 14px;white-space:nowrap;flex:none', onclick: () => { auto = !auto; if (auto) { Player.pause(); bars = false; setPanel(0); } wake(); draw(); again(); } }, t(auto ? 'nStop' : 'nStart') + (rolls() ? '' : ' · ' + tf('dSec', { n: secs1() }))))), chips(t('ruby'), 'nRuby', tl('nRubys')), get('nRuby') === 1 && h('small.dim.full', null, t('nRubyN')), chips(t('nAwake'), 'nAwake', tl('nAwakes'))), one(flip(t('nBoth'), !!v.both && foreign(), x => { v.both = x; Cases.keep(v, {}); lay(); if (x && !some && !Speaker.ready) askKey(); else work(); }), !foreign()), one(flip(t('nHand'), get('nHand') === 1, x => { put1('nHand', +x); }), rolls()), one(flip(t('nInfo'), get('nInfo') === 1, x => { put1('nInfo', +x); told(); }))]
       : [h('div.setr', null, row(t('size'), slide('nSize', 12, 48, 1, x => x)), chips(t('nBold'), 'nBold', tl('nBolds')), row(t('nSpace'), slide('nSpace', 12, 30, 1, x => (x / 10).toFixed(1))), row(t('nPara'), slide('nPara', 0, 200, 10, x => (x / 100).toFixed(2))), row(t('nSide'), slide('nSide', 6, 60, 2, x => x)), chips(t('nIndent'), 'nIndent', tl('nIndents')), row(t('nTone'), dots(tone, k => { put1('nTone', k); dress(); draw(); again(); })), tone === 6 && row('', h('div.pair', null, dye('nBg'), dye('nInk'))), row(t('nFlip'), opts([0, 1, 3].map(i => [i, names[i]]), get('nRoll'), k => set('nRoll', k)))), flip(t('nProg'), get('nProg') === 1, x => { put1('nProg', +x); draw(); })];
     const seg = segments('caps', [t('wView'), t('font'), t('nMore')], tab, i => { tab = i; again(); }, t('settings')); put(box1, [seg, body]); return () => seg.show(tab);
   }
