@@ -976,7 +976,8 @@ const Words = (() => {
     }
     return null;
   }
-  function annotate(src, dict) {
+  // gap 接在认不出的字后面，免得后面那个词的读音被当成连它一起的
+  function annotate(src, dict, gap = '') {
     const check = new Set(), out = src.split('\n').map(line => {
       if (line[0] === '#' || (leads(line, '(') || leads(line, '（')) && line.length < LONG && aside.test(line)) return line;
       // 只处理日文那一列：有制表符时是第一个有假名的，否则是 | 前面的；行首的编号不算
@@ -1012,7 +1013,7 @@ const Words = (() => {
         }
         const t = g ? jp.slice(0, stop) : jp, from = i; let said = '', all = true;
         while (i < stop) {
-          const w = wordAt(t, i, stop, dict); if (!w) { all = false; check.add(jp[i]); o += jp[i++]; continue; }
+          const w = wordAt(t, i, stop, dict); if (!w) { all = false; check.add(jp[i]); o += jp[i++] + gap; continue; }
           said += soundOf(w.f); const x = show(w.f); o += x;
           if (!w.sure || w.n === 1 && stop - from > 1
             && !(i + 1 === stop && isHira(jp[stop]) && (stem.has(jp[i]) || jp[i] === '来'))
@@ -3517,11 +3518,77 @@ const Novels = (() => {
     if (end) parts.push(Part('奥付', leads(end))); return Novel(title, short(156), parts);
   }
   const isWeb = (s, ext) => ['html', 'htm', 'xhtml', 'fb2'].includes(ext.toLowerCase()) || s.slice(0, 2000).includes('<FictionBook');
+  // 现在不用的假名，旁边标现在的写法。变体假名从 U+1B002 起按字母表排，KANA 是每个假名各有几个变体
+  const OLD = { ゐ: 'い', ゑ: 'え', ヰ: 'イ', ヱ: 'エ', ゔ: 'ヴ', ヷ: 'ヴァ', ヸ: 'ヴィ', ヹ: 'ヴェ', ヺ: 'ヴォ', ゟ: 'より', ヿ: 'コト' }, HENTAI = 'エえああああいいいいうううううえええええおおおかかかかかかかかかかかかききききききききくくくくくくくけけけけけけここここささささささささししししししすすすすすすすすせせせせせそそそそそそそたたたたちちちちちちちつつつつつてててててててててとととととととなななななななななににににににににぬぬぬねねねねねねねのののののはははははははははははひひひひひひひふふふへへへへへへへほほほほほほほほまままままままみみみみみみみむむむむめめめももももももややややややゆゆゆゆよよよよよよららららりりりりりりりるるるるるるれれれれろろろろろろわわわわわいいいいいええええをををををををんんうイエウ';
+  const oldKana = c => { if (OLD[c]) return OLD[c]; const n = c.codePointAt(0) - 0x1B000; return n >= 0 && n < HENTAI.length ? HENTAI[n].replace(' ', '') : ''; }, OLDS = /[ゐゑヰヱゔヷ-ヺゟヿ\u{1B000}-\u{1B122}]/gu;
+  // 旧式活用也算在内：思ふ、深き、求む
+  const OKURI = { う: 'わいうえおっはひふへほ', く: 'かきくけこい', ぐ: 'がぎぐげごい', す: 'さしすせそ', つ: 'たちつてとっ', ぬ: 'なにぬねのん', ぶ: 'ばびぶべぼん', む: 'まみむめもん', る: 'らりるれろっ', い: 'いくかけさそきしうみ' };
+  const ROWS = ['かきくけこ', 'がぎぐげご', 'さしすせそ', 'ざじずぜぞ', 'たちつてと', 'だぢづでど', 'なにぬねの', 'はひふへほ', 'ばびぶべぼ', 'まみむめも', 'やゆよえ', 'らりるれろ', 'あいうえおふ'], sameRow = (a, b) => ROWS.some(r => r.includes(a) && r.includes(b));
+  const BIT = /\uFDD0([^\uFDD1]*)\uFDD1([^\uFDD2]*)\uFDD2|[^]/gu, HAN = /^[一-龠々〆]+$/, uniq = l => [...new Set(l)];
+  // 大词表里送假名前面的汉字：汉字 → [送假名, 读音, 少见, 动词]
+  const okuri = new WeakMap();
+  const stemsOf = lex => { let m = okuri.get(lex); if (m) return m; okuri.set(lex, m = new Map()); for (const k of lex.byWrite.keys()) { const x = /^([一-龠々〆]+)([ぁ-ゖ]{1,4})$/.exec(k); if (x) { const l = m.get(x[1]); if (l) l.push(x[2]); else m.set(x[1], [x[2]]); } } for (const l of m.values()) l.sort(); return m; };
+  const LOWER = /^[うくぐすずつづぬふぶむゆる][るれべ]/; // 下二段：離るる、求むべき
+  const SHIMO = /^[うくぐつづぬふぶむゆる][るれ]/; // 離るる 不是 離る
+  const PARTICLE = /^(?:[はがをにでとのもへやかなだ]|から|まで|より|さえ|すら|こそ|しか|ばか|する|した|して|せず|し、|って|らし|さん|さま|ちゃ|くん|である)/, KANSUJI = /^[〇一二三四五六七八九]+$/;
+  // 词典分不清的：人名，和当人名后缀用的
+  const PEOPLE = { 光一: '?こういち', 兵衛: '?べえ', 鏡花: '?きょうか', 女達: 'おんなたち', 上野: '?うえの', 樋口: '?ひぐち' };
+  // 单个汉字接这个假名时的读音：汉字、假名、读音
+  const TAILED = new Map('得ぬえ 得ざえ 得ずえ 得べう 公けおおや 燈りあか 灯りあか 経ぬへ 経ずへ 経ざへ 来べく 選まえら 費すついや 費さついや 費しついや 相つあい 博いひろ 博くひろ 美わうる 嫌つきら 言すもう 新らあた'.split(' ').map(x => [x.slice(0, 2), x.slice(2)]));
+  // 一个字在两个汉字以上的词里最常见的读音，多半是音读
+  const joined = new WeakMap(), inside = dict => { let m = joined.get(dict); if (m) return m; const all = new Map(); for (const l of dict.by.values()) for (const e of l) for (const f of e.forms) { const c = f.filter(b => b.ruby); if (c.length > 1) for (const b of c) if (b.text.length === 1) { const o = all.get(b.text) || all.set(b.text, new Map()).get(b.text); o.set(b.ruby, (o.get(b.ruby) || 0) + 1); } }
+    joined.set(dict, m = new Map()); for (const [k, o] of all) { let y = '', n = 0; for (const [r, c] of o) if (c > n || c === n && r < y) { y = r; n = c; } m.set(k, y); } return m; };
+  // 一个词的读音：[读音, 拿得准]。next 是后面接着的假名
+  function sound(w, next, dict, lex) {
+    const hits = []; let n = Core.hira(next), kata = n !== next;
+    const add = (o, y, rare, verb) => { if (!y.endsWith(o) || y.length <= o.length) return; const r = y.slice(0, -o.length), e = o[o.length - 1]; let k = 0;
+      if (n.startsWith(o)) k = o === 'る' && SHIMO.test(n) || verb && o.length === 1 && SHIMO.test(n) ? 1 : 3; else if (verb && o.length === 2 && e === 'る' && LOWER.test(n) && sameRow(o[0], n[0])) k = 2.9; else if (verb || e === 'い') { if (o.length > 1 ? n.startsWith(o.slice(0, -1)) && (!OKURI[e] || e === 'る' || OKURI[e].includes(n[o.length - 1] || ' ')) : n && OKURI[e]?.includes(n[0])) k = 2; else if (verb && o.length === 2 && e === 'る' && n && sameRow(o[0], n[0])) k = 1; }
+      else if (o.length === 1 && n && 'いきぎしちにびみり'.includes(o) && sameRow(o, n[0])) k = 1; // 赦し → 赦さず
+      if (k) hits.push([k + (rare ? 0 : .5), r]); };
+    if (n) { for (const x of dict.stems.get(w) || []) add(x.end, x.bits.map(b => b.ruby || b.text).join('') + x.end, false, x.end !== 'い');
+      for (const o of stemsOf(lex).get(w) || []) for (const e of lex.writing(w + o)) for (const r of e.reads) add(o, Core.hira(r.text), r.rare, e.verb); }
+    if (hits.length) { const top = Math.max(...hits.map(x => x[0])), l = uniq(hits.filter(x => x[0] === top).map(x => x[1])); if (top >= 2 || !PARTICLE.test(n) || !lex.writing(w).length) return [l[0], l.length === 1 && top >= 3 && !kata]; }
+    const all = lex.writing(w).flatMap(e => e.reads.map(r => [Core.hira(r.text), r.rare])), good = uniq((all.some(x => !x[1]) ? all.filter(x => !x[1]) : all).map(x => x[0]).filter(y => /^[ぁ-ゖー]+$/.test(y)));
+    return good.length ? [good[0], good.length === 1 && all.some(x => !x[1]) && w.length > 1] : null;
+  }
+  // 小词典没标上、拿不准的，再查大词表。连着的一串汉字从头起取最长的词；和原来断得一样的照原来的
+  function fill(s, dict, lex) {
+    const bits = [...s.matchAll(BIT)].map(m => m[1] === undefined ? { t: m[0], y: '' } : { t: m[1], y: m[2] }), out = [];
+    for (let i = 0; i < bits.length;) {
+      if (!HAN.test(bits[i].t)) { out.push(bits[i++]); continue; }
+      let j = i; while (j < bits.length && HAN.test(bits[j].t)) j++; const run = bits.slice(i, j); i = j;
+      const k = run.map(b => b.t).join(''), at = new Map(); { let n = 0; for (const b of run) { at.set(n, b); n += b.t.length; } }
+      let next = ''; for (let q = j; q < bits.length && next.length < 6 && !bits[q].y && /^[ぁ-ゖァ-ヺー]$/.test(bits[q].t); q++) next += bits[q].t;
+      const old = SHIMO.test(next), last = k.length === 1 && TAILED.get(k + next[0]); if (last) { out.push({ t: k, y: last }); continue; } if (!old && !run.some(b => PEOPLE[b.t]) && run.every(b => b.y && b.y[0] !== '?')) { out.push(...run); continue; }
+      const prev = out.slice(-2).map(b => b.t).join('');
+      for (let a = 0; a < k.length;) {
+        let hit = null, n = Math.min(8, k.length - a);
+        for (; n > 0; n--) { const w = k.slice(a, a + n), own = at.get(a); if (PEOPLE[w]) { hit = { t: w, y: PEOPLE[w] }; break; }
+          if (w === '年' && !a && /[0-9０-９][)）]?$/.test(prev)) { hit = { t: w, y: 'ねん' }; break; } if (w === '月' && !a && /[0-9０-９]$/.test(prev)) { hit = { t: w, y: 'がつ' }; break; }
+          if (own?.y && own.t === w) { const r = old && a + n === k.length && sound(w, next, dict, lex); hit = r && r[1] ? { t: w, y: r[0] } : own; break; } if (n > 1 && KANSUJI.test(w)) continue;
+          if (n === 1 && k.length > 1 && !(a + 1 === k.length && next && !PARTICLE.test(next))) { const y = inside(dict).get(w); if (y) { hit = { t: w, y: '?' + y }; break; } }
+          const r = w[0] === '々' ? null : sound(w, a + n === k.length ? next : '', dict, lex); if (r) { hit = { t: w, y: (r[1] && (n > 1 || k.length === 1) ? '' : '?') + r[0] }; break; } }
+        if (!hit) { n = 1; const b = out[out.length - 1]; hit = { t: k[a], y: k[a] === '々' && a && b.y && b.t.length === 1 ? '?' + b.y.replace('?', '') : '' }; }
+        out.push(hit); a += n;
+      }
+    }
+    return out.map(b => b.y ? R0 + b.t + R1 + b.y + R2 : b.t).join('');
+  }
+  const PUT = /([一-龠々〆0-9０-９]+)\(([ぁ-ゖー]+)\)/g, HARD = /[(|｜\t#]/, CUTS = /([()|｜\t#。！？!?…「」『』]+)/;
+  // 一九七二年 这种一位一位写的数字不标，只标年
+  // 旧字换成新字再查，两个字一组：旧、新
+  const KYUJI = new Map(('亞亜惡悪壓圧圍囲醫医爲為壹壱稻稲飮飲隱隠營営榮栄衞衛驛駅圓円鹽塩緣縁艷艶應応歐欧毆殴櫻桜奧奥橫横溫温穩穏假仮價価畫画會会繪絵壞壊懷懐槪概擴拡殼殻覺覚學学嶽岳樂楽勸勧卷巻寬寛歡歓觀観關関陷陥顏顔氣気歸帰旣既龜亀僞偽戲戯犧犠卻却舊旧據拠擧挙虛虚峽峡挾挟狹狭鄕郷堯尭曉暁區区驅駆勳勲薰薫徑径惠恵揭掲溪渓經経繼継莖茎螢蛍輕軽鷄鶏藝芸擊撃缺欠儉倹劍剣圈圏檢検權権獻献縣県硏研險険顯顕驗験嚴厳效効廣広恆恒鑛鉱號号國国黑黒濟済碎砕齋斎劑剤册冊雜雑產産參参慘惨棧桟蠶蚕贊賛殘残絲糸齒歯兒児辭辞濕湿實実舍舎寫写釋釈壽寿收収從従澁渋獸獣縱縦肅粛處処緖緒敍叙奬奨將将燒焼稱称證証乘乗剩剰壤壌孃嬢條条淨浄狀状疊畳穰穣讓譲釀醸囑嘱觸触寢寝愼慎眞真盡尽圖図粹粋醉酔隨随髓髄數数樞枢瀨瀬聲声靜静齊斉攝摂竊窃專専戰戦淺浅潛潜纖繊踐践錢銭禪禅雙双壯壮搜捜插挿爭争總総聰聡莊荘裝装騷騒增増臟臓藏蔵屬属續続墮堕體体對対帶帯滯滞臺台瀧滝擇択澤沢單単擔担膽胆團団彈弾斷断癡痴遲遅晝昼蟲虫鑄鋳廳庁聽聴敕勅鎭鎮遞逓鐵鉄轉転點点傳伝黨党盜盗燈灯當当鬪闘德徳獨独讀読屆届繩縄貳弐惱悩腦脳霸覇廢廃拜拝賣売麥麦發発髮髪拔抜蠻蛮祕秘濱浜甁瓶拂払佛仏倂併變変邊辺辯弁寶宝豐豊沒没飜翻萬万滿満默黙彌弥藥薬譯訳豫予餘余與与譽誉搖揺樣様謠謡來来賴頼亂乱覽覧龍竜兩両獵猟綠緑壘塁淚涙勵励禮礼隸隷靈霊齡齢戀恋爐炉勞労樓楼錄録灣湾遙遥晚晩每毎步歩吿告頰頬欝鬱囘回緜綿埀垂髙高﨑崎').match(/../gu).map(x => [x[0], x[1]])), GAP = '\uFDD5', NUMBER = /^[0-9０-９]{2,}$/;
+  const modern = x => { let o = ''; for (const c of x) o += KYUJI.get(c) || c; return o; };
+  // y 是标好读音的，把里面的字换回 x 的字
+  const restore = (y, x) => { let o = '', n = 0, inside = false; for (const c of y) if (c === R0 || c === R1 || c === R2) { inside = c === R1; o += c; } else if (inside) o += c; else { o += x.slice(n, n + c.length); n += c.length; } return o; };
+  const PLACES = /([〇一二三四五六七八九]{3,})(年?)/g, BLANK = /\uFDD0([^\uFDD1]*)\uFDD1\uFDD2/g;
   // 查词典给一段日文标上读音，原来就有的不动。拿不准的读音前面加 ?，显示成浅色
-  function read(s, dict) {
-    if (s.startsWith(IMG) || !/[一-龠]/.test(s)) return s;
-    const part = x => { if (!/[ぁ-ヺ]/.test(x) || /[(|｜\t]/.test(x)) return x; const r = Words.annotate(x, dict), y = r.text.replace(/([一-龠々〆0-9０-９]+)\(([ぁ-ゖー]+)\)/g, (m, k, z) => R0 + k + R1 + (r.check.some(c => c === m || c === k || c.length < k.length && k.includes(c)) ? '?' : '') + z + R2); return plain(y) === x ? y : x; };
-    const head = s.startsWith(SUB) ? SUB : '', t = s.slice(head.length); let o = head, at = 0; for (const m of t.matchAll(/\uFDD0[^\uFDD1]*\uFDD1[^\uFDD2]*\uFDD2/g)) { o += part(t.slice(at, m.index)) + m[0]; at = m.index + m[0].length; } return o + part(t.slice(at));
+  function read(s, dict, lex = null) {
+    if (s.startsWith(IMG) || !/[一-龠ゐゑヰヱゔヷ-ヺゟヿ\u{1B000}-\u{1B122}]/u.test(s)) return s;
+    const one = x => { if (!/[一-龠]/.test(x)) return x; const bare = !/[ぁ-ヺ]/.test(x), z0 = bare ? x + '。ん' : x, r = Words.annotate(z0, dict, GAP); let y = r.text.replace(PUT, (m, k, z) => NUMBER.test(k) ? k : R0 + k + R1 + (r.check.some(c => c === m || c === k || c.length < k.length && k.includes(c)) ? '?' : '') + z + R2); y = y.replaceAll(GAP, ''); if (bare && y.endsWith('。ん')) y = y.slice(0, -2); return plain(y) === x ? y : null; };
+    const part = x => { const y = HARD.test(x) ? null : one(x); return (y ?? x.split(CUTS).map((z, i) => i % 2 ? z : one(z) ?? z).join('')); };
+    const old = x => x.replace(OLDS, c => R0 + c + R1 + oldKana(c) + R2), wrap = f => x => { let o = '', at = 0; for (const m of x.matchAll(/\uFDD0[^\uFDD1]*\uFDD1[^\uFDD2]*\uFDD2/g)) { o += f(x.slice(at, m.index)) + m[0]; at = m.index + m[0].length; } return o + f(x.slice(at)); };
+    const head = s.startsWith(SUB) ? SUB : ''; return head + wrap(old)(wrap(x => { const z = modern(x), y = lex ? fill(part(z), dict, lex) : part(z); return z === x ? y : restore(y, x); })(wrap(x => x.replace(PLACES, (m, k, y) => R0 + k + R1 + R2 + (y && R0 + y + R1 + 'ねん' + R2)))(s.slice(head.length)))).replace(BLANK, '$1');
   }
   return { R0, R1, R2, IMG, SUB, plain, read, size, study, likely, decode, number, lines, split, text, html, epub, web, isWeb, expanded, ebk, unescape };
 })();
@@ -4993,7 +5060,7 @@ function novelPage(r) {
 
   // 一章的内容。中文段首空两格，日文空一格；日文的对话不空
   async function section(i, l) {
-    const sample = l.slice(0, 60).map(Novels.plain).filter(x => x.trim()).slice(0, 20).join(''), was = lang; lang = Player.tongue(sample, 'zh-CN'); if (was !== lang) dress(); if (lang === 'ja' && get('nRuby') === 1) { try { await Store.lexicon(); } catch (_) {} l = l.map(x => Novels.read(x, Store.dict)); } else if (get('nRuby') === 2) l = l.map(x => x.includes(Novels.R0) ? (x[0] === Novels.SUB ? Novels.SUB : '') + Novels.plain(x) : x); const want = get('nIndent'), indent = want ? want - 1 : lang === 'ja' ? 1 : lang.startsWith('zh') ? 2 : 0, e = h('section.rdsec', { lang }), urls = [], waits = []; e.chap = i;
+    const sample = l.slice(0, 60).map(Novels.plain).filter(x => x.trim()).slice(0, 20).join(''), was = lang; lang = Player.tongue(sample, 'zh-CN'); if (was !== lang) dress(); if (lang === 'ja' && get('nRuby') === 1) { try { await Store.lexicon(); } catch (_) {} l = l.map(x => Novels.read(x, Store.dict, Store.lex)); } else if (get('nRuby') === 2) l = l.map(x => x.includes(Novels.R0) ? (x[0] === Novels.SUB ? Novels.SUB : '') + Novels.plain(x) : x); const want = get('nIndent'), indent = want ? want - 1 : lang === 'ja' ? 1 : lang.startsWith('zh') ? 2 : 0, e = h('section.rdsec', { lang }), urls = [], waits = []; e.chap = i;
     if (v.names[i]) e.append(h('h2', { 'data-i': -1 }, v.names[i]));
     l.forEach((s, n) => {
       if (s.startsWith(Novels.IMG)) { const im = h('img', { alt: '', draggable: 'false' }), p = h('p.pic', { 'data-i': n }, im); e.append(p); waits.push(Cases.picture(v.id, s.slice(1)).then(b => { if (!b || dead) return p.remove(); const u = URL.createObjectURL(b); urls.push(u); return new Promise(ok => { im.onload = ok; im.onerror = () => { p.remove(); ok(); }; im.src = u; }); })); return; }
@@ -5046,8 +5113,10 @@ function novelPage(r) {
     else { W = box.clientWidth; s.style.columnWidth = W + 'px'; s.n = pages(s); leaf = site.char === Infinity ? s.n - 1 : site.para || site.char ? clamp(pageAt(s, place(paraOf(s, site.para), site.char).left), 0, s.n - 1) : 0; s.style.transform = `translateX(${-leaf * (W + GAP)}px)`; if (site.char === Infinity) site = siteNow(s); if (way && !still()) s.animate({ transform: [`translateX(${-(leaf - way) * (W + GAP)}px)`, `translateX(${-leaf * (W + GAP)}px)`] }, { duration: 220, easing: 'cubic-bezier(.3,.7,.2,1)' }); squeeze(s); }
     told(); lit();
   }
-  // 注音比汉字宽太多时压窄
-  function squeeze(s) { const l = [...s.querySelectorAll('.ru')].slice(0, 6000).map(e => { const x = e.lastElementChild; return x?.tagName === 'S' ? [x, x.offsetWidth, e.getClientRects()] : null; }).filter(Boolean); for (const [x, w, q] of l) if (q.length === 1) { const most = q[0].width + get('nSize') * .5; if (w > most) x.style.setProperty('--sq', (most / w).toFixed(3)); } }
+  // 注音一直在汉字正中间；和旁边的碰上了就各自压窄，中间留一点空
+  function squeeze(s) { const em = get('nSize'), l = [...s.querySelectorAll('.ru')].map(e => { const x = e.lastElementChild, q = x?.tagName === 'S' ? e.getClientRects() : []; if (q.length !== 1) return null; const w = x.offsetWidth; return { x, w, top: q[0].top, mid: q[0].left + q[0].width / 2, half: Math.min(w, q[0].width + em * .5) / 2 }; });
+    const side = (a, b) => { if (!b || Math.abs(b.top - a.top) > 3) return a.half; const far = Math.abs(b.mid - a.mid), clear = em * .06; return Math.max(far - b.half - clear, Math.min(a.half, (far - clear) * a.half / (a.half + b.half))); };
+    l.forEach((a, i) => { if (a?.w) a.x.style.setProperty('--sq', Math.min(1, Math.min(a.half, side(a, l[i - 1]), side(a, l[i + 1])) * 2 / a.w).toFixed(3)); }); }
   // 上下滚动时，前后的章接着排上，离得远的拿掉
   let adding = false; async function more() {
     if (adding) return; adding = true; const me = job; try { for (;;) { const a = secs[0], z = secs.at(-1); if (!z || me !== job || dead) return; const down = box.scrollHeight - box.scrollTop - box.clientHeight < 1200 && z.chap < v.names.length - 1, up = !down && box.scrollTop < 800 && a.chap > 0; if (!down && !up) return;
@@ -5088,7 +5157,7 @@ function novelPage(r) {
     const part = p.closest('.rdsec').chap, i = +p.dataset.i, l = await lines(part), line = i < 0 ? v.names[part] : l[i] || '', all = Novels.plain(line), ends = '。！？!?…', shut = '」』”'; if (at >= all.length) at = 0; let a = clamp(at, 0, Math.max(0, all.length - 1)), b = Math.max(a, at);
     while (a > 0 && !(ends.includes(all[a - 1]) || a > 1 && shut.includes(all[a - 1]) && ends.includes(all[a - 2]))) a--; while (b < all.length && !ends.includes(all[b])) b++; while (b < all.length && (ends + shut).includes(all[b])) b++;
     const text = all.slice(a, b).trim(), ja = Player.tongue(all, 'zh-CN') === 'ja', spot = { part, para: Math.max(0, i), char: i < 0 ? 0 : a }; let sent = null, c = null, segs = []; if (!text) return;
-    if (ja) { try { await Store.lexicon(); } catch (_) {} let n = 0; segs = bits(Novels.read(line, Store.dict)).flatMap(g => g.reading ? [g] : [...g.text].map(x => ({ text: x, reading: '' }))).filter(g => { const k = n; n += g.text.length; return k >= a && k < b; }); const plain = segs.map(g => ({ text: g.text, reading: g.reading.replace(/^\?/, '') })); sent = new Words.Sentence([plain], '', { show: plain }); c = { id: 'n:' + v.id, list: '', book: v.title, name: v.title + ' ' + partName(v, part), type: 1, words: [], text: [sent] }; }
+    if (ja) { try { await Store.lexicon(); } catch (_) {} let n = 0; segs = bits(Novels.read(line, Store.dict, Store.lex)).flatMap(g => g.reading ? [g] : [...g.text].map(x => ({ text: x, reading: '' }))).filter(g => { const k = n; n += g.text.length; return k >= a && k < b; }); const plain = segs.map(g => ({ text: g.text, reading: g.reading.replace(/^\?/, '') })); sent = new Words.Sentence([plain], '', { show: plain }); c = { id: 'n:' + v.id, list: '', book: v.title, name: v.title + ' ' + partName(v, part), type: 1, words: [], text: [sent] }; }
     if (dead) return; const vague = [...new Set(segs.filter(g => g.reading[0] === '?').map(g => `${g.text}(${g.reading.slice(1)})`))], body = h('div.heldp'), marked = () => v.marks.some(m => m.part === spot.part && m.para === spot.para && m.char === spot.char), done = () => s.close();
     const mean1 = h('div.heldm'), acts = h('div'), hint = ja && h('p.dim', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, t('nHold')); fill(body, h('div.ja', { cls: ja ? 'wd hasr' : '', lang: ja ? 'ja' : null, html: ja ? bitsHtml(segs) : esc(text) }), vague.length > 0 && h('p.acc', { style: 'font-size:calc(12*var(--s));line-height:1.6' }, tf('wCheck', { l: vague.join('、') })), mean1, hint, acts); const paint = () => fill(acts, h('div.opt4', { style: '--n:2;margin-top:10px' }, [['nFrom', () => { site = { part, para: spot.para, char: 0 }; done(); say(spot.para); }], ['nMark', () => { Cases.mark(v, { ...spot, text: text.slice(0, 60) }); paint(); draw(); }, marked()], sent && [Store.kept(sent) ? 'wUnstar' : 'wStar', () => { Store.keepLine(c, sent); paint(); }], ['nCopy', () => { navigator.clipboard?.writeText(text).catch(() => {}); done(); }]].filter(Boolean).map(([k, f, on]) => h('button.press.opt', { cls: on ? 'on' : '', onclick: f }, t(k)))));
     const s = held = sheet(partName(v, part), '', body); const shutIt = s.close; s.close = q => { shutIt(q); held = null; try { CSS.highlights.delete('asked'); } catch (_) {} drive(); }; paint(); if (!ja) return;
