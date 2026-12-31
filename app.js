@@ -3688,7 +3688,22 @@ const Tongue = (() => {
   }
   // 出错的原因：key 没设置好、much 太频繁、spent 额度用完、place 这个地区不能用，别的是 net
   const fault = (code, s) => code === 402 || code === 456 || s.includes('403001') || s.includes('Daily Limit Exceeded') ? 'spent' : code === 429 || s.includes('Rate Limit Exceeded') ? 'much' : s.includes('location is not supported') ? 'place' : [401, 403, 404].includes(code) || s.includes('API key') || s.includes('API_KEY') ? 'key' : 'net';
-  return { MODEL, AHEAD, guess, plan, body, read, fault, KINDS, ready, address, call, take };
+  // ---- 交给 AI 或翻译软件：一段一行，前面写 [第几章.第几段]，章名是第 0 段；译文照样带着编号回来
+  const BOX = 4800, LETTER = /\p{L}/u;
+  // 把还没有译文的写成一行一段，加起来不超过 most 字。parts 是第几章、各段（章名在最前）和已有译文的段
+  async function sheaf(parts, most) { let o = '', n = 0, size = 0; const done = () => ({ text: o.trimEnd(), count: n, size });
+    for await (const [c, l, have] of parts) for (let i = 0; i < l.length; i++) { const x = l[i]; if (have.has(i) || !LETTER.test(x)) continue; const s = `[${c + 1}.${i}] ${x.trim()}\n`; if (n && o.length + s.length > most) return done(); o += s; n++; size += x.trim().length; }
+    return done(); }
+  // 认是不是同一本书：总字数和章数
+  const mark = (size, parts) => `${size}-${parts}`, marked = s => { const m = /@translate +([0-9]+-[0-9]+) +([A-Za-z-]+)/.exec(s); return m && NAMES[m[2]] ? [m[1], m[2]] : null; }, ITEM = /^[ \t　*>`-]*[\[【［〔] *([0-9]{1,5}) *[.．。・:：,，] *([0-9]{1,6}) *[\]】］〕]\** *(.*)$/;
+  // 读回来的译文：第几章 → 第几段 → 译文。译文中间换了行的接起来；空行以后没有编号的是 AI 说的话，不要
+  function gather(s) { const out = new Map(); let at = null, tail = ''; const now = () => out.get(at[0]).get(at[1]), put = x => out.get(at[0]).set(at[1], x);
+    for (const x of s.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/)) { const l = x.trim(), m = ITEM.exec(l);
+      if (m) { if (at && tail) put((now() + ' ' + tail).trim()); tail = ''; at = [m[1] - 1, +m[2]]; if (!out.has(at[0])) out.set(at[0], new Map()); put(m[3].trim()); }
+      else if (!l || l.startsWith('```') || l[0] === '@') { if (at && !now() && tail) put(tail); if (at && now()) { at = null; tail = ''; } }
+      else if (at) tail = (tail + ' ' + l).trim(); }
+    if (at && !now()) put(tail); for (const [c, m] of out) { for (const [i, x] of m) if (!x) m.delete(i); if (!m.size) out.delete(c); } return out; }
+  return { BOX, sheaf, mark, marked, gather, MODEL, AHEAD, guess, plan, body, read, fault, KINDS, ready, address, call, take };
 })();
 if (typeof module !== 'undefined') Object.assign(globalThis, { Tongue });
 
@@ -4989,6 +5004,15 @@ const Cases = (() => {
     remove(v) { clearTimeout(v.timer); list = list.filter(x => x !== v); return tx(['book', 'state', 'text', 'pic'], 'readwrite', (b, s, x, p) => { b.delete(v.id); s.delete(v.id); x.delete(range(v.id)); p.delete(range(v.id)); }); },
     // 译文：每章每种语言一份，翻过的不再翻；和正文放一起，删书时一起没了。标题记作 -1
     drafts: async (id, part, to) => new Map(await tx(['text'], 'readonly', s => s.get([id, `t.${to}.${part}`])).catch(() => null) || []), draft: (id, part, to, m) => get(id) && tx(['text'], 'readwrite', s => { s.put([...m], [id, `t.${to}.${part}`]); }).catch(e => console.error(e)),
+    // ---- 拿出去翻译再放回来：编号的写法见 Tongue.sheaf
+    drafted: async (id, to) => { const k = await tx(['text'], 'readonly', s => s.getAllKeys(range(id))).catch(() => []); return k.some(x => x[1].startsWith(`t.${to}.`)); },
+    paras: async (v, i) => [v.names[i], ...(await C.lines(v.id, i)).map(Novels.plain)], heading: (v, to) => `@translate ${Tongue.mark(v.size, v.names.length)} ${to}`,
+    // 从第 from 章起还没有译文的，最多 most 字
+    sheaf: (v, from, to, most) => Tongue.sheaf((async function* () { for (let i = from; i < v.names.length; i++) yield [i, await C.paras(v, i), new Set([...(await C.drafts(v.id, i, to)).keys()].map(k => k + 1))]; })(), most),
+    // 放进译文，返回有几段；是别的书的返回 -1。v 为空时照开头那行找书
+    async receive(s, v, to) { await load(); const m = Tongue.marked(s), mark = b => Tongue.mark(b.size, b.names.length); v ||= list.find(b => mark(b) === m?.[0]); if (!v || m && m[0] !== mark(v)) return -1; const lang = m?.[1] || to; let n = 0;
+      for (const [i, x] of Tongue.gather(s)) { if (i < 0 || i >= v.names.length) continue; const l = await C.paras(v, i), good = [...x].filter(([k, y]) => k < l.length && /\p{L}/u.test(l[k]) && y !== l[k].trim()).map(([k, y]) => [k - 1, y]); if (!good.length) continue; await C.draft(v.id, i, lang, new Map([...await C.drafts(v.id, i, lang), ...good])); n += good.length; }
+      if (n) { v.both = true; await save(v); } return n; },
     // 书是哪种语言，从最长的一章中间取一段来认
     async tongue(v) { const l = (await C.lines(v.id, v.sizes.indexOf(Math.max(...v.sizes)))).map(Novels.plain).filter(x => x.trim()); return Tongue.guess(l.slice(Math.floor(l.length / 3)).slice(0, 80).join('\n').slice(0, 6000)); },
     clips: l => l.flatMap((s, i) => { const x = Novels.plain(s); return /[\p{L}\p{N}]/u.test(x) ? cut(x, i).map(([key, jp]) => ({ key, jp, m: '', s: '', free: true, long: true, show: jp })) : []; }),
@@ -5009,7 +5033,7 @@ function novelShelf(redraw, kind) {
   const l = Cases.list;
   const cell = v => { const cover = h('span', { html: jacket(v.title, '', '') }).firstChild, e = h('div.bk', { role: 'button', tabindex: 0, 'aria-label': v.title }, cover, h('span.cap', { title: v.title }, lingo(v.title)), h('span.sub', null, h('span.cut', null, v.seen || v.part || v.para || v.char ? percent(Cases.part(v, v.part, v.deep)) : t('nNew')), h('button.ib', { 'data-more': '', 'aria-label': t('more') + ' ' + v.title }, icon('More', 17))));
     if (v.cover) Cases.picture(v.id, v.cover).then(b => { if (!b || !e.isConnected) return; const u = URL.createObjectURL(b); cover.append(h('img', { src: u, alt: '', draggable: 'false', onload: () => URL.revokeObjectURL(u), onerror: x => { URL.revokeObjectURL(u); x.target.remove(); } })); }); e.v = v; return e; };
-  const menu = (v, at) => picker(at, [[0, t('wEditB'), 'Pen'], [1, t('gDrop'), 'Bin']], -1, k => { if (k) { const s = sheet(t('gDrop'), v.title, pair(wide(t('cancel'), () => s.close()), wide(t('gDrop'), async () => { s.close(); await Cases.remove(v); redraw(); }, { go: true }))); return; }
+  const menu = (v, at) => picker(at, [[0, t('wEditB'), 'Pen'], [2, t('nTr'), 'Globe'], [1, t('gDrop'), 'Bin']], -1, k => { if (k === 2) return translateSheet(v, v.part, () => {}); if (k) { const s = sheet(t('gDrop'), v.title, pair(wide(t('cancel'), () => s.close()), wide(t('gDrop'), async () => { s.close(); await Cases.remove(v); redraw(); }, { go: true }))); return; }
     let x = v.title, kind = v.kind; const kinds = h('div'), pick = () => fill(kinds, h('small.dim', { style: 'display:block;padding:0 4px 6px' }, t('nType')), h('div.opt4', { style: '--n:2', role: 'radiogroup' }, ['kNovel', 'kOther'].map((k, i) => h('button.press.opt', { role: 'radio', 'aria-checked': String(i === kind), cls: i === kind ? 'on' : '', onclick: () => { kind = i; pick(); } }, t(k))))); pick(); const go = wide(t('wSave'), async () => { s.close(); await Cases.edit(v, x, kind); PREF.set('shelfKind', kind + 1); redraw(); }, { go: true }), f = field(t('bNameB'), x, '', y => { x = y; go.disabled = !y.trim(); }, { long: true }), s = sheet(t('wEditB'), v.author, f, kinds, pair(wide(t('cancel'), () => s.close()), go)); f.input.focus(); });
   const g = h('div.books', null, l.filter(v => (v.kind || 0) === kind).map(cell)); touch(g, '.bk', (e, target) => { const m = target.closest('[data-more]'); m ? menu(e.v, m) : nav({ tab: 1, view: 'novel', id: e.v.id }); }, (e, target, x, y) => menu(e.v, { x, y })); return h('section.novels', null, g);
 }
@@ -5036,6 +5060,21 @@ const Speaker = (() => {
   }; return S1;
 })();
 // 选翻译服务、填密钥，说明内容会发到哪里；done 收到现在设置好了没有
+// 翻译一本书：拿给 AI 或翻译软件翻好再放回来，或者用翻译服务边看边翻。at 是正在看的那一章；关掉时 done(放进了新的译文没有)
+function translateSheet(v, at, done) {
+  let way = Speaker.ready ? 2 : 0, from = at, much = 0, news = '', copied = false, part = null, same = false, ver = 0, got = false; const to = LANG, hand = matchMedia('(pointer:coarse)').matches && canShare('a.txt', 'text/plain'), body = h('div.col', { style: 'gap:14px' }), s = sheet(t('nTr'), v.title, body), shut = s.close;
+  const text = () => way === 1 ? part.text : `${t('nTrPM')}\n\n${Cases.heading(v, to)}\n${part.text}`, p = (x, c) => h('p', { cls: c, style: 'font-size:calc(13*var(--s));line-height:1.5;white-space:pre-line' }, x);
+  const count = async () => { const me = ++ver; part = null; copied = false; draw(); if (way === 2 || same) return; const x = await Cases.sheaf(v, from, to, way === 1 ? Tongue.BOX : [10000, 30000, Infinity][much]); if (me === ver) { part = x; draw(); } };
+  const take = async x => { const n = await Cases.receive(x, v, to); got ||= n > 0; news = n > 0 ? tf('nTrGot', { n }) : t(n < 0 ? 'nTrOther' : 'nTrNot'); n > 0 ? count() : draw(); };
+  const paste = async () => { let x = ''; try { x = await navigator.clipboard.readText(); } catch (_) {} if (x) return take(x); let y = ''; const w = sheet(t('nTrPaste'), '', area('', '', z => { y = z; }, 6), pair(wide(t('cancel'), () => w.close()), wide(t('xIn'), () => { w.close(); take(y); }, { go: true }))); w.e.querySelector('textarea').focus(); };
+  const give = () => { const f = new File([text()], `${v.title} ${partName(v, from)}`.replace(/[\\/:*?"<>|\n]/g, '_').slice(0, 80) + '.txt', { type: 'text/plain' }); if (hand) return shareFile(f); const u = URL.createObjectURL(f), a = h('a', { href: u, download: f.name }); a.click(); setTimeout(() => URL.revokeObjectURL(u), 30000); };
+  function draw() { const has = part?.count > 0, off = (b, x) => { b.disabled = x; return b; };
+    fill(body, segments('caps', tl('nTrWays'), way, i => { way = i; news = ''; count(); }, t('nTr')), p(same ? t('nTrSame') : tl('nTrNotes')[way], 'dim'),
+      way < 2 && !same && [v.names.length > 1 && select(t('nTrAt'), v.names.map((_, i) => [i, partName(v, i)]), from, i => { from = i; news = ''; count(); }), way === 0 && h('div.opt4', { style: '--n:3', role: 'radiogroup' }, tl('nTrMany').map((x, i) => h('button.press.opt', { role: 'radio', 'aria-checked': String(i === much), cls: i === much ? 'on' : '', onclick: () => { much = i; news = ''; count(); } }, x))), p(news || (part ? part.count ? tf('nTrPart', { n: part.count, c: part.size }) : t('nTrNone') : '\u00a0'), news ? 'acc' : 'dim'),
+        pair(off(wide(t(hand ? 'xShare' : 'xOut'), give), !has), off(wide(t(copied ? 'wCopied' : 'nCopy'), async () => { await copy(text()); copied = true; news = ''; draw(); }, { go: !copied }), !has)), pair(wide(t('nTrFile'), () => chooseFile('', async f => take(f.size < 2e7 ? Novels.decode(new Uint8Array(await f.arrayBuffer())) : ''))), wide(t('nTrPaste'), paste, { go: copied }))],
+      way === 2 && pair(wide(t('cancel'), () => s.close()), off(wide(t('settings'), () => translatorSheet(() => {}), { go: true }), same))); }
+  let over = false; s.close = q => { shut(q); if (!over) { over = true; done(got); } }; count(); Cases.tongue(v).then(x => { if (x === to.split('-')[0]) { same = true; count(); } }); return s;
+}
 function translatorSheet(done) {
   const LINKS = { google: 'https://console.cloud.google.com/apis/library/translate.googleapis.com', microsoft: 'https://portal.azure.com/#create/Microsoft.CognitiveServicesTextTranslation', gemini: 'https://aistudio.google.com/apikey' }, body = h('div', { style: 'display:contents' }); let k = Speaker.kind, over = false;
   const s = sheet(t('nSv'), ' ', select(t('nSv'), Speaker.KINDS.map(x => [x, Speaker.name(x)]), k, x => { k = x; draw(); }), body), note = s.e.querySelector('.note'), shut = s.close; note.style.whiteSpace = 'pre-line';
@@ -5076,9 +5115,9 @@ function novelPage(r) {
   function fillIn(part, m) { const s = secs.find(s => s.chap === part); if (!s) return; const me = now(), p = paraOf(me, site.para), y = p?.getBoundingClientRect().top; for (const e of s.children) { const i = +e.dataset.i; if (m.has(i)) under(e, m.get(i)); }
     if (rolls()) { if (p) box.scrollTop += p.getBoundingClientRect().top - y; lastY = null; more(); } else if (s === secs[0]) { s.n = pages(s); if (p && !from) { leaf = site.para || site.char ? clamp(pageAt(s, place(p, site.char).left), 0, s.n - 1) : 0; s.style.transition = ''; s.style.transform = `translateX(${-leaf * (W + GAP)}px)`; } } told(); }
   const said = k => { if (news === k) return; news = k; fill(fName, k && (k === 'nTrDo' ? h('span', null, t(k)) : h('button.acc', { onclick: () => k === 'nTrKey' ? askKey() : work() }, t(k)))); foot.classList.toggle('told', !!k); };
-  const askKey = () => translatorSheet(ok => { if (!ok && v.both) { v.both = false; Cases.keep(v, {}); lay(); } if (panel) drawPanel(true); work(); });
+  const askKey = () => translateSheet(v, site.part, async got => { if (got) drafts.clear(); else if (!Speaker.ready && v.both && !await Cases.drafted(v.id, LANG)) { v.both = false; Cases.keep(v, {}); } if (dead) return; lay(); if (panel) drawPanel(true); work(); });
   async function work() {
-    const me = ++labor, on = () => me === labor && !dead; if (!to()) return said(''); if (!Speaker.ready) return said('nTrKey'); let quick = true, last = [];
+    const me = ++labor, on = () => me === labor && !dead; if (!to()) return said(''); if (!Speaker.ready) { const any = await Cases.drafted(v.id, to()); return on() && said(any ? '' : 'nTrKey'); } let quick = true, last = [];
     try { while (on()) {
       const at = site.part + '/' + site.para; let n = site.part, room = Tongue.AHEAD, todo = [];
       // 这一章剩下的不够看，就接着翻下一章的开头
@@ -5225,7 +5264,7 @@ function novelPage(r) {
     // 单手模式只有左右翻页时有用
     const one = (e, off) => { e.disabled = !!off; return e; };
     const body = tab === 1 ? h('div.opt4', { style: '--n:2;margin-top:14px', role: 'radiogroup' }, fonts.map(([k, s]) => h('button.press.opt', { role: 'radio', 'aria-checked': String(k === f), cls: k === f ? 'on' : '', style: 'min-height:64px;font-size:calc(15*var(--s))', onclick: () => { set('nFont', k); again(); } }, h('span', { style: `display:block;font-size:1.3em;font-family:${k === 'serif' ? SERIF(lang) : k === 'round' ? stack('own', lang) : k ? `"own-${k}",${SYS}` : 'system-ui,sans-serif'}` }, '永あ'), s)))
-      : tab === 2 ? [h('div.setr', null, row(t('nAuto'), h('div.row', { style: 'gap:10px' }, slide('nAuto', 0, 9, 1, () => '', x => { put1('nAuto', x); draw(); again(); }), h('button.press.opt', { cls: auto ? 'on' : '', style: 'padding:0 14px;white-space:nowrap;flex:none', onclick: () => { auto = !auto; if (auto) { Player.pause(); bars = false; setPanel(0); } wake(); draw(); again(); } }, t(auto ? 'nStop' : 'nStart') + (rolls() ? '' : ' · ' + tf('dSec', { n: secs1() }))))), chips(t('ruby'), 'nRuby', tl('nRubys')), get('nRuby') === 1 && h('small.dim.full', null, t('nRubyN')), chips(t('nAwake'), 'nAwake', tl('nAwakes'))), one(flip(t('nBoth'), !!v.both && foreign(), x => { v.both = x; Cases.keep(v, {}); lay(); if (x && !Speaker.ready) askKey(); else work(); }), !foreign()), one(flip(t('nHand'), get('nHand') === 1, x => { put1('nHand', +x); }), rolls()), one(flip(t('nInfo'), get('nInfo') === 1, x => { put1('nInfo', +x); told(); }))]
+      : tab === 2 ? [h('div.setr', null, row(t('nAuto'), h('div.row', { style: 'gap:10px' }, slide('nAuto', 0, 9, 1, () => '', x => { put1('nAuto', x); draw(); again(); }), h('button.press.opt', { cls: auto ? 'on' : '', style: 'padding:0 14px;white-space:nowrap;flex:none', onclick: () => { auto = !auto; if (auto) { Player.pause(); bars = false; setPanel(0); } wake(); draw(); again(); } }, t(auto ? 'nStop' : 'nStart') + (rolls() ? '' : ' · ' + tf('dSec', { n: secs1() }))))), chips(t('ruby'), 'nRuby', tl('nRubys')), get('nRuby') === 1 && h('small.dim.full', null, t('nRubyN')), chips(t('nAwake'), 'nAwake', tl('nAwakes'))), one(flip(t('nBoth'), !!v.both && foreign(), x => { v.both = x; Cases.keep(v, {}); lay(); if (x && !Speaker.ready) Cases.drafted(v.id, LANG).then(any => any ? work() : askKey()); else work(); }), !foreign()), one(flip(t('nHand'), get('nHand') === 1, x => { put1('nHand', +x); }), rolls()), one(flip(t('nInfo'), get('nInfo') === 1, x => { put1('nInfo', +x); told(); }))]
       : [h('div.setr', null, row(t('size'), slide('nSize', 12, 48, 1, x => x)), chips(t('nBold'), 'nBold', tl('nBolds')), row(t('nSpace'), slide('nSpace', 12, 30, 1, x => (x / 10).toFixed(1))), row(t('nPara'), slide('nPara', 0, 200, 10, x => (x / 100).toFixed(2))), row(t('nSide'), slide('nSide', 6, 60, 2, x => x)), chips(t('nIndent'), 'nIndent', tl('nIndents')), row(t('nTone'), dots(tone, k => { put1('nTone', k); dress(); draw(); again(); })), tone === 6 && row('', h('div.pair', null, dye('nBg'), dye('nInk'))), row(t('nFlip'), opts([0, 1, 3].map(i => [i, names[i]]), get('nRoll'), k => set('nRoll', k)))), flip(t('nProg'), get('nProg') === 1, x => { put1('nProg', +x); draw(); })];
     const seg = segments('caps', [t('wView'), t('font'), t('nMore')], tab, i => { tab = i; again(); }, t('settings')); put(box1, [seg, body]); return () => seg.show(tab);
   }
@@ -5256,8 +5295,10 @@ const going = (s, stop) => { const since = performance.now(), wait = ms => new P
 const frame = (title, note, body, foot) => h('div.wrap', { style: 'max-width:760px' }, head(title, note, back), body, foot && h('div.savebar', null, foot), h('div', { style: 'height:20px' }));
 function importPage(r) {
   const page = h('div.page.tone.safe'); let job = null, ctl = new AbortController(), busy = true, draw = () => {}; const into = {}, opt = { sounds: true, settings: true, study: true, replace: false };
-  const fail = e => { busy = false; if (e.name === 'AbortError') return; fill(page, frame(t('xIn'), r.file?.name || '', h('div', null, h('p', { style: 'padding:40px 8px;line-height:1.6', role: 'alert' }, t({ newer: 'kNewer', full: 'xFull', none: 'xNone', empty: 'xVoid', locked: 'nLock', ziplock: 'zLock', zipnone: 'zNone' }[e.kind] || (/太大|allocation|out of memory/i.test(e.message) ? 'xBig' : 'xBad'))), e.kind === 'none' && asWhat(1)), wide(t('wFile'), () => chooseFile('', f => { r.file = f; r.kind = 0; run(); }), { go: true }))); };
+  const fail = e => { busy = false; if (e.name === 'AbortError') return; fill(page, frame(t('xIn'), r.file?.name || '', h('div', null, h('p', { style: 'padding:40px 8px;line-height:1.6', role: 'alert' }, t({ newer: 'kNewer', full: 'xFull', none: 'xNone', empty: 'xVoid', locked: 'nLock', ziplock: 'zLock', zipnone: 'zNone', trother: 'nTrOther', trnot: 'nTrNot' }[e.kind] || (/太大|allocation|out of memory/i.test(e.message) ? 'xBig' : 'xBad'))), e.kind === 'none' && asWhat(1)), wide(t('wFile'), () => chooseFile('', f => { r.file = f; r.kind = 0; run(); }), { go: true }))); };
   async function run() { ctl = new AbortController(); busy = true; const g = going(t('xReading'), () => { ctl.abort(); back(); }); fill(page, frame(t('xIn'), r.file?.name || '', g)); if (r.kind !== 1) r.plain = false;
+    // 小说的译文，开头写着是哪本书
+    if (r.file?.size < 2e7 && (await r.file.slice(0, 4096).text()).includes('@translate ')) { const s = Novels.decode(new Uint8Array(await r.file.arrayBuffer())); if (Tongue.marked(s)) { const n = await Cases.receive(s, null, LANG); if (n > 0) { back(); toast(tf('nTrGot', { n }), 4000); return; } return fail({ kind: n < 0 ? 'trother' : 'trnot' }); } }
     try { if (r.file && !r.kind) { const me = ctl, a = await Archive.open(r.file); if (me.signal.aborted) return; if (a?.items.length === 1) r.file = await a.items[0].file(); else if (a) return await unbox(a, g, me.signal); } if (r.file && (r.kind === 2 || !r.kind && !r.book)) { const x = await Cases.read(r.file, r.kind === 2), me = ctl; if (me.signal.aborted) return; r.plain = !!x?.plain; r.tagged = x?.tagged; if (x?.novel) { if (!x.novel.parts.some(p => p.lines.some(l => l.trim()))) throw Object.assign(new Error('empty'), { kind: 'empty' }); busy = false; return novel(x); } } job = await Pack.open(r.file ?? r.text, { book: r.book || '', lesson: r.lesson || '', traditional: /^zh-(TW|HK)$/.test(LANG), progress: g.at, signal: ctl.signal }); }
     // 什么都没认出来的纯文字，就当电子书
     catch (e) { if (e.kind === 'none' && r.plain && !r.kind && !r.tagged) { r.kind = 2; return run(); } return fail(e); } busy = false; if (job.checks) return replaceNav({ tab: 1, view: 'check', book: r.book || Store.books[0]?.name, checks: job.checks }, 0); show(); }
