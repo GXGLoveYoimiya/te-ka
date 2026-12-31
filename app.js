@@ -1757,7 +1757,10 @@ if (typeof module !== 'undefined') module.exports = globalThis.Gloss = Gloss;
 
 // 软件自带的日语词典。按写法、读音查，变了形的先还原；意思在另外的表里，行号一样。与 core/ 里的 Meanings.kt 一致，文件格式见 tools/build_meanings.py
 const Meanings = (() => {
-  const hira = Core.hira, han = s => /[㐀-鿿々豈-﫿]/.test(s), stops = s => /^[\s。、！？!?…「」『』（）()・：:；;～〜―—]*$/.test(s), BASIC = new Set(['する', 'いる', 'ある', 'なる', 'できる']), SPAN = 16, MOST = 5, EDGE = new Set(' ;,，；、()（）/\x1f\x02'), LETTER = /\p{L}/u;
+  const hira = Core.hira, han = s => /[㐀-鿿々豈-﫿]/.test(s), stops = s => /^[\s。、！？!?…「」『』（）()・：:；;～〜―—]*$/.test(s), BASIC = new Set(['する', 'いる', 'ある', 'なる', 'できる']), SPAN = 16, MOST = 5,
+    // 写成假名时几乎从来不是这些词；这些假名是功能词，不当成要写汉字的词；这些跟在汉字后面时是旧假名的送假名，如 答へた、行かう
+    NEVER = new Set('担う 仕手 戦火 戦禍 過渡 伝 蔦 箍 タガ 野中 たの をして それを それは これは ガー 多寡 分け 居間 難'.split(' ')), WEAK = new Set('のも たと うと うちに たか かと せんか なく たから へて ないか にな のうち がない はお しょう にし とお ひつ つし いえに'.split(' ')), OLD = new Set('へた へて へる かう うに うな うと うし あらう らう ひた はう ふと たまふ まふ'.split(' ')),
+    odd = (e, s, x, after) => NEVER.has(e.writes[0] || e.reads[0]) && s !== e.writes[0] || WEAK.has(s) && e.writes.length > 0 && !e.kana || after && OLD.has(s) || s.length === 1 && x !== e.reads[0] && e.reads[0].length > 1, plain = e => !e.writes.length || e.kana || e.some, EDGE = new Set(' ;,，；、()（）/\x1f\x02'), LETTER = /\p{L}/u;
   const PLAIN = Object.fromEntries('がかぎきぐくげけごこざさじしずすぜせぞそだたぢちづつでてどとばはびひぶふべへぼほぱはぴひぷふぺへぽほぁあぃいぅうぇえぉおっつゃやゅゆょよゎわゔうゕかゖけ'.match(/../g).map(x => [x[0], x[1]]));
   const hashOf = s => { let h = 0; for (let i = 0; i < s.length; i++) h = Math.imul(h, 31) + s.charCodeAt(i) | 0; return h >>> 0; }, M = 2 ** 20;
   class Table {
@@ -1805,10 +1808,10 @@ const Meanings = (() => {
           const [t, y] = units[b]; if (stops(t)) break; s += t; r += y || t; if (b < at) continue; const kana = !han(s), right = b + 1 === units.length || edges(b + 1); if (kana && !(edges(a) && right)) continue; if (!han(units[a][0][0]) && !edges(a) || !han(t.at(-1)) && !right) continue;
           const score = s.length * 4 + (edges(a) ? 1 : 0) + (right ? 1 : 0); if (score <= top) continue; const read = hira(r), sure = /^[ぁ-ゖー]*$/.test(read); let back = null; const l = [];
           for (const [x, k, step] of this.bases(s)) for (const e of this.exact(x)) {
-            if (!e.fits(k) || l.some(h => h[1].entry.n === e.n)) continue; if (kana) { if (s.length === 1 && !e.pos.includes('p')) continue; if (e.writes.length && !e.kana && !e.common && s.length < 6) continue; }
-            if (kana && k && !e.common && x.length < 3) continue; const same = e.forms.includes(x) || e.all.includes(x); if (kana && !same && !/[ァ-ヶ]/.test(s)) continue; if (sure) back ||= new Set(this.bases(read).map(z => z[0])); l.push([(!k ? 0 : kana && e.kana && e.common && BASIC.has(x) ? 150 : 800) + (same ? 0 : 300) + (e.writes.includes(x) || e.reads.includes(x) ? 0 : 50) + step * 30 + e.reads[0].length + (!sure || e.all.some(z => back.has(hira(z))) ? 0 : 1000) + (!kana || !e.writes.length ? 0 : e.kana ? e.common ? 0 : 150 : e.some ? 100 : 200) + (e.common ? 0 : 100), { entry: e, from: a, to: b + 1, form: x }]);
+            if (!e.fits(k) || l.some(h => h[1].entry.n === e.n)) continue; if (kana) { if (s.length === 1 && !e.pos.includes('p')) continue; if (e.writes.length && !e.kana && !e.common && s.length < 6 || odd(e, s, x, a > 0 && han(units[a - 1][0]))) continue; } else if (s === '来た' && e.forms.includes(s)) continue;
+            if (kana && k && !e.common && x.length < 3) continue; const same = e.forms.includes(x) || e.all.includes(x); if (kana && !same && !/[ァ-ヶ]/.test(s)) continue; if (sure) back ||= new Set(this.bases(read).map(z => z[0])); l.push([(!k ? 0 : kana && e.kana && e.common && BASIC.has(x) ? 150 : 800) + (same ? 0 : 300) + (e.writes.includes(x) || e.reads.includes(x) ? 0 : 50) + step * 30 + e.reads[0].length + (!sure || e.all.some(z => back.has(hira(z))) ? 0 : 1000) + (!kana ? 0 : x !== e.reads[0] && same ? 260 : 0) + (!kana ? 0 : !e.writes.length ? e.forms.length && !e.common ? 150 : 0 : e.kana ? e.common ? 0 : 150 : e.some ? 100 : 200) + (e.common ? 0 : 100), { entry: e, from: a, to: b + 1, form: x }]);
           }
-          if (l.length) { top = score; const low = Math.min(...l.map(x => x[0])); const clear = low < 400 && (sure || kana); best = l.filter(x => !clear || x[0] < 800 && (x[0] < 300 || low >= 300 || x[1].entry.common)).sort((x, y) => x[0] - y[0]).map(x => x[1]); }
+          if (l.length) { top = score; const low = Math.min(...l.map(x => x[0])); const clear = low < 400 && (sure || kana); best = l.filter(x => !clear || x[0] < 800 && (x[0] < 300 || low >= 300 || x[1].entry.common)).sort((x, y) => x[0] - y[0]).map(x => x[1]); if (kana && best[0].entry.common && plain(best[0].entry) && (BASIC.has(best[0].form) || !/[nva]/.test(best[0].entry.pos))) best = best.filter(x => plain(x.entry)); }
         }
       }
       return best.slice(0, MOST);
@@ -2829,7 +2832,7 @@ const Store = (() => {
     dictionary.ready = own;
     return { m, english: n => Meanings.senses(en.get(n)), senses: n => { const l = Meanings.senses(mine.get(n)); return own === 'en' || !l.length ? l : Meanings.fill(l, Meanings.senses(en.get(n))); }, search: q => m.search(q, own === 'en' ? [en] : [mine, en]),
       // 把词条变成单词表里那样的词；form 是课文里的写法
-      word(e, form = '') { const k = !form ? e.writes.slice(0, 3) : e.forms.includes(form) ? [form] : [], y = e.all.includes(form) ? form : k.length ? e.readsOf(k[0])[0] : e.reads[0]; let l = []; if (!e.forms.length) l = lex.reading(y).filter(x => !x.writes.length); else for (const x of [...k, ...e.writes]) if ((l = lex.find(y, x)).length) break; l = l.map(x => x.read(y)).filter(Boolean); const r = l.length && l.every(x => String(x.a) === String(l[0].a)) ? l[0] : null; return new Words.Word({ y, k, a: r?.a || [], doubt: r && !r.a?.length ? r.maybe || [] : [] }); } };
+      word(e, form = '') { const k = !form ? e.writes.slice(0, 3) : e.forms.includes(form) ? [form] : !e.writes.length && !e.common ? e.forms.slice(0, 1) : [], y = e.all.includes(form) ? form : k.length ? e.readsOf(k[0])[0] : e.reads[0]; let l = []; if (!e.forms.length) l = lex.reading(y).filter(x => !x.writes.length); else for (const x of [...k, ...e.writes]) if ((l = lex.find(y, x)).length) break; l = l.map(x => x.read(y)).filter(Boolean); const r = l.length && l.every(x => String(x.a) === String(l[0].a)) ? l[0] : null; return new Words.Word({ y, k, a: r?.a || [], doubt: r && !r.a?.length ? r.maybe || [] : [] }); } };
   }
 
   // ---- 认内容。parsed 是认好的，shapes 记着每份内容有哪几课、几条、哪些词，存在本机，打开时不用全部重新认
