@@ -1139,8 +1139,9 @@ const Lex = (() => {
   const add = (m, k, l) => { const o = m.get(k); if (o === undefined) m.set(k, l); else if (typeof o === 'string') { if (o !== l) m.set(k, [o, l]); } else if (o[o.length - 1] !== l) o.push(l); };
   const all = (m, k) => { const o = m.get(k); return o === undefined ? [] : typeof o === 'string' ? [new Entry(o)] : o.map(l => new Entry(l)); };
   return class Lex {
-    constructor(src) { this.byRead = new Map(); this.byWrite = new Map(); if (src) for (const l of typeof src === 'string' ? src.split('\n') : src) this.add(l); }
+    constructor(src) { this.byRead = new Map(); this.byWrite = new Map(); this.kanji = new Map(); if (src) for (const l of typeof src === 'string' ? src.split('\n') : src) this.add(l); }
     add(l) {
+      if (l[0] === '\t') { const i = l.indexOf('='); this.kanji.set(l.slice(1, i), l.slice(i + 1)); return; } // 单个汉字的读音，见 tools/build_kanji.py
       const f = l.split('\t', 2); if (!f[0]) return;
       for (const r of f[0].split('/')) add(this.byRead, hira(before(bare(r), '=')), l);
       if (f[1]) for (const w of f[1].split('/')) if (w) add(this.byWrite, bare(w), l);
@@ -3532,9 +3533,27 @@ const Novels = (() => {
   const SHIMO = /^[うくぐつづぬふぶむゆる][るれ]/; // 離るる 不是 離る
   const PARTICLE = /^(?:[はがをにでとのもへやかなだ]|から|まで|より|さえ|すら|こそ|しか|ばか|する|した|して|せず|し、|って|らし|さん|さま|ちゃ|くん|である)/, KANSUJI = /^[〇一二三四五六七八九]+$/;
   // 词典分不清的：人名，和当人名后缀用的
-  const PEOPLE = { 光一: '?こういち', 兵衛: '?べえ', 鏡花: '?きょうか', 女達: 'おんなたち', 上野: '?うえの', 樋口: '?ひぐち' };
-  // 单个汉字接这个假名时的读音：汉字、假名、读音
-  const TAILED = new Map('得ぬえ 得ざえ 得ずえ 得べう 公けおおや 燈りあか 灯りあか 経ぬへ 経ずへ 経ざへ 来べく 選まえら 費すついや 費さついや 費しついや 相つあい 博いひろ 博くひろ 美わうる 嫌つきら 言すもう 新らあた'.split(' ').map(x => [x.slice(0, 2), x.slice(2)]));
+  const PEOPLE = { 光一: '?こういち', 兵衛: '?べえ', 鏡花: '?きょうか', 女達: 'おんなたち', 上野: '?うえの', 大久保: '?おおくぼ', 久保田: '?くぼた', 久保: '?くぼ', 樋口: '?ひぐち' };
+  // 后面接着这几个字时的读音，多是旧时的用法：汉字、后面的字（逗号分开）、读音。前面有 ? 的拿不准
+  const TAILED = new Map(); for (const x of (`得ぬ,ざ,ず:え 得べ:う 少く,き:すくな 要な:よう 公け:おおや 燈り,灯り:あか 経ぬ,ず,ざ:へ 来べ:く 選ま:えら 費す,さ,し:ついや 相つ:あい 博い,く:ひろ 美わ:うる 嫌つ,っ:きら 言す:もう 新ら:あた
+何う,んな:ど 何ん:なん 何れ:いず 何しろ:なに 兎に角,も角,や角,ても:と 可い:い 可か,う:よ 可から,く,き,けれ:べ 可し:?べ 可なり:か 而し:?しか 在ら,り,る,っ,れ:あ 伴れ:つ 了っ,う,い,わ,え,お:しま 了る,り:おわ
+能わ,はず,はざ,はぬ,う:あた 能く:よ 能きる,きな,きま,きた,きて:で 素より:もと 無っ:な 宜い:?い 宜し:よろ 宜か,う,く:よ 別け:わ 或る:あ 好い:?い 好し,か,く:よ 寂し,淋し:さび 急が,ぎ,ぐ,い:いそ 急し,わし:いそが 急か,き,け,く:せ 非ず,ざ,ら,る:あら
+然う:そ 然し,り:しか 然れ:?しか 総て,凡て,都て:すべ 染み,む:?し 劇し,烈し:はげ 列ん,ば,び,ぶ,べ:なら 少こ:すこ 因り,る,っ,ら,れ:よ 依り,る,っ,ら,れ:よ 宛も,恰も:あたか 為め:た 為た,て:し 為る:?す 為さ,し,せ,す:な 但し:ただ
+彼れ:か 此の,れ,ん:こ 斯の,う,ん:こ 斯る:かか 斯か,く:か 是の,れ:こ 其の,れ,ん:そ 最う,っ:も 最も:もっと 居り,ろう:お 居た,て,な,ま,ず,よ,ろ:い 居ら,る,っ,れ:?い 云い,う,っ,わ,え,お,ふ,ひ,は,へ:い
+遣っ,る,り,ら,ろ:や 成っ,る,ら,り,れ:な 附け,い,か,く,き,っ,こ:つ 附し,す:ふ 苛だ:いら 硬ば:こわ 澄し:すま 詳く:くわし 穏か:おだや 明かに,かな,かだ,かで:あきら 遽て:あわ 遽か:にわ 窃か:ひそ 嬉し:うれ 憐ま,み,む,め:あわれ 憐れ:あわ
+馳け:か 馳せ,す:は 駛ら,り,る,れ,っ:はし 誤ま:あや 拡ま,が,げ:ひろ 沁み,む,ん:し 藉り:か 亙る,り,っ,ら:わた 峻し:けわ 已に:すで 已む,ま,め,を得:や 頒っ,ち,つ:わか 唆か:そその 慄え:ふる 慄く,い:おのの 似ん:に
+繋り,る,ら,れ,っ:つなが 繋が,ぎ,ぐ,い,げ:つな 立し:?りっ 企ら:たく 仰し,っ,つ:お 唯だ,只だ:た 且つ:か 否な,厭や:い 籠っ,る,り,ら,れ:こも 肥っ,り,ら:ふと 反い,け,き,く:そむ 雑っ,る,り:?まじ 尾け:つ 強いて:?し 却て:かえっ 懐し:なつか 虞れ:おそ 転っ:?ころが 解せ:?かい 御座い,る,り:ござ 怖ら:こわ 密っ,つ:そ 私しは,しが,しの,しも,しで,しに,しを:わたく 要せ,す,し:よう 欲せ,す,っ:ほっ 嫁す,せ,し:か 供す,せ:きょう 供し:?きょう 祝す,し,せ:しゅく 存す,せ:そん 死す,せ:し 帰する,せ:き
+苦ま,む:くるし 楽ま,み,む:たのし 悲ま,み,む:かなし 親ま,み,む:したし 惜ま,み,む:おし 怪ま,み,む:あやし 出で,づ:い 入りて,りぬ:い 来り,らず,らん,らむ,らば,れり:きた 訣れ:わか 敢え,へ:あ 踏ん:ふ 突っ,ッ,ん:つ
+這入っ,る,り,れ,ら,ろ:はい 俯向い,く,き,け,か:うつむ 如何う:ど 如何に,な:いか 如何し,も:どう 如何で:?いかが 如何です,でし,でご:いかが 何時の間,か,も,しか,と,でも,まで:いつ 其様な,に:そん 此様な,に,斯様な:こん 彼様な,に:あん 何様な:どん 左様:さよう`).split(/\s+/)) {
+    const [l, y] = x.split(':'); let w = ''; for (const p of l.split(',')) { const m = /^([一-龠]+)(.*)$/.exec(p), z = m ? m[2] : p; if (m && (m[2] || !w)) w = m[1]; if (z) TAILED.set(w + z, y); else TAILED.set(w, y); } }
+  // 后面没有认得的送假名时的读音
+  const ALONE = { 渠: '?かれ', 此: 'この', 其: '?その', 斯: '?かく', 誡: 'いましめ', 茲: 'ここ', 唯: 'ただ', 只: 'ただ', 儘: 'まま', 是: 'これ', 歟: 'か', 乎: '?か', 俣: '?また', 踊: 'おどり', 已: '?すで', 否: '?いな', 猶: 'なお', 尚: 'なお', 亦: 'また', 又: 'また', 且: '?かつ' };
+  // 动词连用形接动词，送假名省掉的：打向う、引抜く
+  const FORE = new Map('打うち 引ひき 言いい 云いい 見み 取とり 立たち 出で 入いり 追おい 差さし 押おし 掛かけ 切きり 飛とび 思おもい 踏ふみ 走はしり 突つき 振ふり 乗のり 抱だき 書かき 読よみ 聞きき 呼よび 申もうし 投なげ 落おち 持もち 寄より 受うけ 繰くり 組くみ 織おり 語かたり 噛かみ 泣なき 笑わらい 降ふり 捨すて 跳はね 抜ぬき 巻まき 焼やき 売うり 買かい 食くい 飲のみ 吹ふき 駈かけ 駆かけ 起おき 連つれ 付つけ 附つけ 待まち 染そめ 縛しばり 叩たたき 遣やり 生いき 死しに 逃にげ 埋うめ 積つみ 刺さし 射い 斬きり 撃うち 攻せめ 召めし 着き 釣つり 折おり 撫なで 歩あるき 眺ながめ 並ならび 重かさね 結むすび 塗ぬり 縫ぬい 張はり 擦すれ 摺すれ 流ながし 渡わたり 通とおり 戻もどり 返かえし 送おくり 迎むかえ 捕とらえ 殺ころし 荒あれ 狂くるい 咲さき 散ちり 溶とけ 燃もえ 照てり 光ひかり 黙だまり 考かんがえ 覚おぼえ 忘わすれ 選えらび 決きめ 極きめ 使つかい 払はらい 貰もらい 借かり 貸かし'.split(' ').map(x => [x[0], x.slice(1)]));
+  // 旧写法换成现在的，字数不变：買つて、与へる、従はず、用ゐる
+  const older = (x, lex) => { const has = (c, o) => stemsOf(lex).get(c)?.includes(o) || (lex.kanji.get(c) || '').includes('.' + o);
+    return x.replace(/([一-龠々])つ(?=[てた])/g, (m, c) => '一二三四五六七八九幾'.includes(c) ? m : c + 'っ').replace(/([一-龠々])([ゑゐ])/g, (m, c, k) => c + (k === 'ゑ' ? 'え' : 'い')).replace(/([閉恥怖攀綴捩])ぢ/g, '$1じ').replace(/先づ/g, '先ず')
+      .replace(/([一-龠々])([ふひ])/g, (m, c, k) => c === '了' || has(c, 'う') ? c + (k === 'ふ' ? 'う' : 'い') : m).replace(/([一-龠々])は(?=[ずざぬなれせむんす])/g, (m, c) => c === '了' || has(c, 'う') ? c + 'わ' : m).replace(/([一-龠々])へ/g, (m, c) => has(c, 'える') || has(c, 'う') ? c + 'え' : m).replace(/([一-龠々])ほ(?=う)/g, (m, c) => has(c, 'う') ? c + 'お' : m); };
   // 一个字在两个汉字以上的词里最常见的读音，多半是音读
   const joined = new WeakMap(), inside = dict => { let m = joined.get(dict); if (m) return m; const all = new Map(); for (const l of dict.by.values()) for (const e of l) for (const f of e.forms) { const c = f.filter(b => b.ruby); if (c.length > 1) for (const b of c) if (b.text.length === 1) { const o = all.get(b.text) || all.set(b.text, new Map()).get(b.text); o.set(b.ruby, (o.get(b.ruby) || 0) + 1); } }
     joined.set(dict, m = new Map()); for (const [k, o] of all) { let y = '', n = 0; for (const [r, c] of o) if (c > n || c === n && r < y) { y = r; n = c; } m.set(k, y); } return m; };
@@ -3542,15 +3561,28 @@ const Novels = (() => {
   function sound(w, next, dict, lex) {
     const hits = []; let n = Core.hira(next), kata = n !== next;
     const add = (o, y, rare, verb) => { if (!y.endsWith(o) || y.length <= o.length) return; const r = y.slice(0, -o.length), e = o[o.length - 1]; let k = 0;
-      if (n.startsWith(o)) k = o === 'る' && SHIMO.test(n) || verb && o.length === 1 && SHIMO.test(n) ? 1 : 3; else if (verb && o.length === 2 && e === 'る' && LOWER.test(n) && sameRow(o[0], n[0])) k = 2.9; else if (verb || e === 'い') { if (o.length > 1 ? n.startsWith(o.slice(0, -1)) && (!OKURI[e] || e === 'る' || OKURI[e].includes(n[o.length - 1] || ' ')) : n && OKURI[e]?.includes(n[0])) k = 2; else if (verb && o.length === 2 && e === 'る' && n && sameRow(o[0], n[0])) k = 1; }
+      if (o === 'する') k = /^(?:す[るれべ]|せ[らざずしむんよ]|し[てた])/.test(n) ? n[0] === 'し' ? 2 : 3 : 0; else if (n.startsWith(o)) k = o === 'る' && SHIMO.test(n) || verb && o.length === 1 && SHIMO.test(n) ? 1 : 3; else if (verb && o.length === 2 && e === 'る' && LOWER.test(n) && sameRow(o[0], n[0])) k = 2.9; else if (verb || e === 'い') { if (o.length > 1 ? n.startsWith(o.slice(0, -1)) && (!OKURI[e] || e === 'る' || OKURI[e].includes(n[o.length - 1] || ' ')) : n && OKURI[e]?.includes(n[0])) k = 2; else if (verb && o.length === 2 && e === 'る' && n && sameRow(o[0], n[0])) k = 1; }
       else if (o.length === 1 && n && 'いきぎしちにびみり'.includes(o) && sameRow(o, n[0])) k = 1; // 赦し → 赦さず
       if (k) hits.push([k + (rare ? 0 : .5), r]); };
     if (n) { for (const x of dict.stems.get(w) || []) add(x.end, x.bits.map(b => b.ruby || b.text).join('') + x.end, false, x.end !== 'い');
-      for (const o of stemsOf(lex).get(w) || []) for (const e of lex.writing(w + o)) for (const r of e.reads) add(o, Core.hira(r.text), r.rare, e.verb); }
-    if (hits.length) { const top = Math.max(...hits.map(x => x[0])), l = uniq(hits.filter(x => x[0] === top).map(x => x[1])); if (top >= 2 || !PARTICLE.test(n) || !lex.writing(w).length) return [l[0], l.length === 1 && top >= 3 && !kata]; }
+      for (const o of stemsOf(lex).get(w) || []) for (const e of lex.writing(w + o)) for (const r of e.reads) add(o, Core.hira(r.text), r.rare, e.verb);
+      if (!hits.length && w.length === 1) for (const x of (lex.kanji.get(w) || '').split('|')) { const i = x.indexOf('.'); if (i > 0) add(x.slice(i + 1), x.replace('.', ''), true, 'うくぐすつぬぶむる'.includes(x.at(-1))); } }
+    // 送假名多写了一个（頼のむ）或省了一个（成て）
+    if (n && !hits.length && w.length === 1) for (const [o, y] of [...(stemsOf(lex).get(w) || []).flatMap(o => lex.writing(w + o).filter(e => e.verb || o.endsWith('い')).flatMap(e => e.reads.filter(x => !x.rare).map(x => [o, Core.hira(x.text)]))), ...(lex.kanji.get(w) || '').split('|').filter(x => x.includes('.')).map(x => [x.split('.')[1], x.replace('.', '')])]) {
+      if (!y.endsWith(o)) continue; const z = y.slice(0, -o.length), e = o.at(-1); if (z.length > 1 && z.at(-1) === n[0] && n[1] && (o.length > 1 ? n[1] === o[0] : OKURI[o]?.includes(n[1]))) hits.push([1.5, z.slice(0, -1)]);
+      else if (o.length === 1 && 'てた'.includes(n[0])) { const t = { う: 'っ', つ: 'っ', る: 'っ', く: 'い', ぐ: 'い', む: 'ん', ぶ: 'ん', ぬ: 'ん' }[e]; if (t) hits.push([1.2, z + t]); } }
+    if (hits.length) { const top = Math.max(...hits.map(x => x[0])), l = uniq(hits.filter(x => x[0] === top).map(x => x[1])); if (top >= 2 || !PARTICLE.test(n) || !lex.writing(w).length) return [l[0], l.length === 1 && top >= 3 && !kata, l.length === 1 && top >= 2 ? hits.map(x => x[1]) : null]; }
     const all = lex.writing(w).flatMap(e => e.reads.map(r => [Core.hira(r.text), r.rare])), good = uniq((all.some(x => !x[1]) ? all.filter(x => !x[1]) : all).map(x => x[0]).filter(y => /^[ぁ-ゖー]+$/.test(y)));
-    return good.length ? [good[0], good.length === 1 && all.some(x => !x[1]) && w.length > 1] : null;
+    if (good.length || w.length > 1) return good.length ? [good[0], good.length === 1 && all.some(x => !x[1]) && w.length > 1] : null;
+    return null;
   }
+  // 旧用法：先看后面最长能对上几个字
+  const tailed = (w, after) => { for (let n = Math.min(3, after.length); n > 0; n--) { const y = TAILED.get(w + after.slice(0, n)); if (y) return y; } return TAILED.get(w); };
+  const special = (k, after, prev) => k === '公' && /[ァ-ヺー]$/.test(prev) ? 'こう' : k === '角' && /兎[にもや]$/.test(prev) ? 'かく' : k === '得' && prev.endsWith('を') && /^[でむんてたずざなよしま]/.test(after) ? 'え' : tailed(k, after) || ('踊已否且儘誡'.includes(k) && /^[ぁ-ゖ]/.test(after) && !PARTICLE.test(after) ? '' : ALONE[k]);
+  // 这个字接 next 说得通几分
+  const fits = (w, next, dict, lex) => { const n = Core.hira(next); return String((stemsOf(lex).get(w) || []).concat((dict.stems.get(w) || []).map(x => x.end)).some(o => n.startsWith(o) || (o.length === 1 ? OKURI[o]?.includes(n[0]) : n.startsWith(o.slice(0, -1)))) ? 1 : 0); };
+  // 词典里都没有的字，用单字表里的读音：和别的汉字连着时用音读，单独时用训读
+  const rough = (c, tied, lex) => { const l = (lex.kanji.get(c) || '').split('|').filter(Boolean), on = l.filter(x => /[ァ-ヺ]/.test(x)), kun = l.filter(x => !/[ァ-ヺ]/.test(x)), y = (tied ? on[0] || kun[0] : kun.find(x => !x.includes('.')) || on[0] || kun[0]) || ''; return y && '?' + Core.hira(y.split('.')[0]); };
   // 小词典没标上、拿不准的，再查大词表。连着的一串汉字从头起取最长的词；和原来断得一样的照原来的
   function fill(s, dict, lex) {
     const bits = [...s.matchAll(BIT)].map(m => m[1] === undefined ? { t: m[0], y: '' } : { t: m[1], y: m[2] }), out = [];
@@ -3559,28 +3591,33 @@ const Novels = (() => {
       let j = i; while (j < bits.length && HAN.test(bits[j].t)) j++; const run = bits.slice(i, j); i = j;
       const k = run.map(b => b.t).join(''), at = new Map(); { let n = 0; for (const b of run) { at.set(n, b); n += b.t.length; } }
       let next = ''; for (let q = j; q < bits.length && next.length < 6 && !bits[q].y && /^[ぁ-ゖァ-ヺー]$/.test(bits[q].t); q++) next += bits[q].t;
-      const old = SHIMO.test(next), last = k.length === 1 && TAILED.get(k + next[0]); if (last) { out.push({ t: k, y: last }); continue; } if (!old && !run.some(b => PEOPLE[b.t]) && run.every(b => b.y && b.y[0] !== '?')) { out.push(...run); continue; }
-      const prev = out.slice(-2).map(b => b.t).join('');
+      let after = ''; for (let q = j; q < bits.length && after.length < 6; q++) after += bits[q].t;
+      const old = SHIMO.test(next), prev = out.slice(-2).map(b => b.t).join(''), last = special(k, after, prev); if (last) { out.push({ t: k, y: last }); continue; } if (!old && !'此其渠斯'.includes(k[0]) && !run.some(b => PEOPLE[b.t]) && run.every(b => b.y && b.y[0] !== '?')) { const r = k.length === 1 && k !== '行' && next && !PARTICLE.test(next) && sound(k, next, dict, lex); out.push(...(r && r[2] && !r[2].includes(run[0].y) && !/^(?:また|りっぱ|まかせ)/.test(next) ? [{ t: k, y: (r[1] ? '' : '?') + r[0] }] : run)); continue; }
+      let lone = 0; const from = out.length;
       for (let a = 0; a < k.length;) {
         let hit = null, n = Math.min(8, k.length - a);
         for (; n > 0; n--) { const w = k.slice(a, a + n), own = at.get(a); if (PEOPLE[w]) { hit = { t: w, y: PEOPLE[w] }; break; }
+          if (n < k.length) { const y = a + n === k.length && tailed(w, after); if (y) { hit = { t: w, y: n > 1 ? y : '?' + y.replace('?', '') }; break; } if (n === 1 && !a && '此其渠'.includes(w)) { hit = { t: w, y: w === '渠' || k[1] === '等' ? { 此: 'これ', 其: 'それ', 渠: 'かれ' }[w] : ALONE[w] }; break; } if (w === '等' && a === 1 && '此其渠彼我'.includes(k[0])) { hit = { t: w, y: 'ら' }; break; }
+            if (n === 1 && a + 2 === k.length && FORE.has(w) && next && !PARTICLE.test(next) && /[1-9]/.test(fits(k[a + 1], next, dict, lex))) { hit = { t: w, y: '?' + FORE.get(w) }; break; } }
           if (w === '年' && !a && /[0-9０-９][)）]?$/.test(prev)) { hit = { t: w, y: 'ねん' }; break; } if (w === '月' && !a && /[0-9０-９]$/.test(prev)) { hit = { t: w, y: 'がつ' }; break; }
           if (own?.y && own.t === w) { const r = old && a + n === k.length && sound(w, next, dict, lex); hit = r && r[1] ? { t: w, y: r[0] } : own; break; } if (n > 1 && KANSUJI.test(w)) continue;
           if (n === 1 && k.length > 1 && !(a + 1 === k.length && next && !PARTICLE.test(next))) { const y = inside(dict).get(w); if (y) { hit = { t: w, y: '?' + y }; break; } }
           const r = w[0] === '々' ? null : sound(w, a + n === k.length ? next : '', dict, lex); if (r) { hit = { t: w, y: (r[1] && (n > 1 || k.length === 1) ? '' : '?') + r[0] }; break; } }
-        if (!hit) { n = 1; const b = out[out.length - 1]; hit = { t: k[a], y: k[a] === '々' && a && b.y && b.t.length === 1 ? '?' + b.y.replace('?', '') : '' }; }
+        if (!hit) { n = 1; const b = out[out.length - 1]; hit = { t: k[a], y: k[a] === '々' ? a && b.y && b.t.length === 1 ? '?' + b.y.replace('?', '') : '' : rough(k[a], k.length > 1, lex) }; if (k[a] !== '々') lone++; }
         out.push(hit); a += n;
       }
+      // 哪个词典里都没有的两三个字，多半是音读的汉语词或人名：囲繞、馬岱
+      if (lone > k.length - 2 && k.length > 1 && k.length < 4 && out.length - from === k.length && ![...k].some(c => '々此其渠等之'.includes(c) || !/[ァ-ヺ]/.test(lex.kanji.get(c) || '')) && (!next || PARTICLE.test(next))) for (let q = from; q < out.length; q++) { const b = out[q], on = (lex.kanji.get(b.t) || '').split('|').find(x => /[ァ-ヺ]/.test(x)); if (b.y[0] === '?') b.y = '?' + Core.hira(on); }
     }
     return out.map(b => b.y ? R0 + b.t + R1 + b.y + R2 : b.t).join('');
   }
   const PUT = /([一-龠々〆0-9０-９]+)\(([ぁ-ゖー]+)\)/g, HARD = /[(|｜\t#]/, CUTS = /([()|｜\t#。！？!?…「」『』]+)/;
-  // 一九七二年 这种一位一位写的数字不标，只标年
   // 旧字换成新字再查，两个字一组：旧、新
   const KYUJI = new Map(('亞亜惡悪壓圧圍囲醫医爲為壹壱稻稲飮飲隱隠營営榮栄衞衛驛駅圓円鹽塩緣縁艷艶應応歐欧毆殴櫻桜奧奥橫横溫温穩穏假仮價価畫画會会繪絵壞壊懷懐槪概擴拡殼殻覺覚學学嶽岳樂楽勸勧卷巻寬寛歡歓觀観關関陷陥顏顔氣気歸帰旣既龜亀僞偽戲戯犧犠卻却舊旧據拠擧挙虛虚峽峡挾挟狹狭鄕郷堯尭曉暁區区驅駆勳勲薰薫徑径惠恵揭掲溪渓經経繼継莖茎螢蛍輕軽鷄鶏藝芸擊撃缺欠儉倹劍剣圈圏檢検權権獻献縣県硏研險険顯顕驗験嚴厳效効廣広恆恒鑛鉱號号國国黑黒濟済碎砕齋斎劑剤册冊雜雑產産參参慘惨棧桟蠶蚕贊賛殘残絲糸齒歯兒児辭辞濕湿實実舍舎寫写釋釈壽寿收収從従澁渋獸獣縱縦肅粛處処緖緒敍叙奬奨將将燒焼稱称證証乘乗剩剰壤壌孃嬢條条淨浄狀状疊畳穰穣讓譲釀醸囑嘱觸触寢寝愼慎眞真盡尽圖図粹粋醉酔隨随髓髄數数樞枢瀨瀬聲声靜静齊斉攝摂竊窃專専戰戦淺浅潛潜纖繊踐践錢銭禪禅雙双壯壮搜捜插挿爭争總総聰聡莊荘裝装騷騒增増臟臓藏蔵屬属續続墮堕體体對対帶帯滯滞臺台瀧滝擇択澤沢單単擔担膽胆團団彈弾斷断癡痴遲遅晝昼蟲虫鑄鋳廳庁聽聴敕勅鎭鎮遞逓鐵鉄轉転點点傳伝黨党盜盗燈灯當当鬪闘德徳獨独讀読屆届繩縄貳弐惱悩腦脳霸覇廢廃拜拝賣売麥麦發発髮髪拔抜蠻蛮祕秘濱浜甁瓶拂払佛仏倂併變変邊辺辯弁寶宝豐豊沒没飜翻萬万滿満默黙彌弥藥薬譯訳豫予餘余與与譽誉搖揺樣様謠謡來来賴頼亂乱覽覧龍竜兩両獵猟綠緑壘塁淚涙勵励禮礼隸隷靈霊齡齢戀恋爐炉勞労樓楼錄録灣湾遙遥晚晩每毎步歩吿告頰頬欝鬱囘回緜綿埀垂髙高﨑崎').match(/../gu).map(x => [x[0], x[1]])), GAP = '\uFDD5', NUMBER = /^[0-9０-９]{2,}$/;
   const modern = x => { let o = ''; for (const c of x) o += KYUJI.get(c) || c; return o; };
   // y 是标好读音的，把里面的字换回 x 的字
   const restore = (y, x) => { let o = '', n = 0, inside = false; for (const c of y) if (c === R0 || c === R1 || c === R2) { inside = c === R1; o += c; } else if (inside) o += c; else { o += x.slice(n, n + c.length); n += c.length; } return o; };
+  const year = k => { const D = '〇一二三四五六七八九', R = ['', 'いち', 'に', 'さん', 'よん', 'ご', 'ろく', 'なな', 'はち', 'きゅう'], [a, b, c, d] = [...k].map(x => D.indexOf(x)); return (a === 1 ? '' : 'に') + 'せん' + (b ? ({ 1: '', 3: 'さん', 6: 'ろっ', 8: 'はっ' }[b] ?? R[b]) + ({ 3: 'びゃく', 6: 'ぴゃく', 8: 'ぴゃく' }[b] || 'ひゃく') : '') + (c ? (c > 1 ? R[c] : '') + 'じゅう' : '') + R[d]; };
   const PLACES = /([〇一二三四五六七八九]{3,})(年?)/g, BLANK = /\uFDD0([^\uFDD1]*)\uFDD1\uFDD2/g;
   // 查词典给一段日文标上读音，原来就有的不动。拿不准的读音前面加 ?，显示成浅色
   function read(s, dict, lex = null) {
@@ -3588,7 +3625,7 @@ const Novels = (() => {
     const one = x => { if (!/[一-龠]/.test(x)) return x; const bare = !/[ぁ-ヺ]/.test(x), z0 = bare ? x + '。ん' : x, r = Words.annotate(z0, dict, GAP); let y = r.text.replace(PUT, (m, k, z) => NUMBER.test(k) ? k : R0 + k + R1 + (r.check.some(c => c === m || c === k || c.length < k.length && k.includes(c)) ? '?' : '') + z + R2); y = y.replaceAll(GAP, ''); if (bare && y.endsWith('。ん')) y = y.slice(0, -2); return plain(y) === x ? y : null; };
     const part = x => { const y = HARD.test(x) ? null : one(x); return (y ?? x.split(CUTS).map((z, i) => i % 2 ? z : one(z) ?? z).join('')); };
     const old = x => x.replace(OLDS, c => R0 + c + R1 + oldKana(c) + R2), wrap = f => x => { let o = '', at = 0; for (const m of x.matchAll(/\uFDD0[^\uFDD1]*\uFDD1[^\uFDD2]*\uFDD2/g)) { o += f(x.slice(at, m.index)) + m[0]; at = m.index + m[0].length; } return o + f(x.slice(at)); };
-    const head = s.startsWith(SUB) ? SUB : ''; return head + wrap(old)(wrap(x => { const z = modern(x), y = lex ? fill(part(z), dict, lex) : part(z); return z === x ? y : restore(y, x); })(wrap(x => x.replace(PLACES, (m, k, y) => R0 + k + R1 + R2 + (y && R0 + y + R1 + 'ねん' + R2)))(s.slice(head.length)))).replace(BLANK, '$1');
+    const head = s.startsWith(SUB) ? SUB : ''; return head + wrap(old)(wrap(x => { const z = modern(x), y = lex ? fill(part(older(z, lex)), dict, lex) : part(z); return lex || z !== x ? restore(y, x) : y; })(wrap(x => x.replace(PLACES, (m, k, y) => R0 + k + R1 + (k.length === 4 && /^[一二]/.test(k) ? (y ? '' : '?') + year(k) : '') + R2 + (y && R0 + y + R1 + 'ねん' + R2)))(s.slice(head.length)))).replace(BLANK, '$1');
   }
   return { R0, R1, R2, IMG, SUB, plain, read, size, study, likely, decode, number, lines, split, text, html, epub, web, isWeb, expanded, ebk, unescape };
 })();
@@ -5033,19 +5070,19 @@ function novelShelf(redraw, kind) {
   const l = Cases.list;
   const cell = v => { const cover = h('span', { html: jacket(v.title, '', '') }).firstChild, e = h('div.bk', { role: 'button', tabindex: 0, 'aria-label': v.title }, cover, h('span.cap', { title: v.title }, lingo(v.title)), h('span.sub', null, h('span.cut', null, v.seen || v.part || v.para || v.char ? percent(Cases.part(v, v.part, v.deep)) : t('nNew')), h('button.ib', { 'data-more': '', 'aria-label': t('more') + ' ' + v.title }, icon('More', 17))));
     if (v.cover) Cases.picture(v.id, v.cover).then(b => { if (!b || !e.isConnected) return; const u = URL.createObjectURL(b); cover.append(h('img', { src: u, alt: '', draggable: 'false', onload: () => URL.revokeObjectURL(u), onerror: x => { URL.revokeObjectURL(u); x.target.remove(); } })); }); e.v = v; return e; };
-  const menu = (v, at) => picker(at, [[0, t('wEditB'), 'Pen'], [2, t('nTr'), 'Globe'], [1, t('gDrop'), 'Bin']], -1, k => { if (k === 2) return translateSheet(v, v.part, () => {}); if (k) { const s = sheet(t('gDrop'), v.title, pair(wide(t('cancel'), () => s.close()), wide(t('gDrop'), async () => { s.close(); await Cases.remove(v); redraw(); }, { go: true }))); return; }
+  const menu = (v, at) => picker(at, [[0, t('wEditB'), 'Pen'], [2, t('nTr'), 'Globe'], [1, t('gDrop'), 'Bin']], -1, k => { if (k === 2) return translateSheet(v, v.part, () => {}, () => nav({ tab: 1, view: 'novel', id: v.id })); if (k) { const s = sheet(t('gDrop'), v.title, pair(wide(t('cancel'), () => s.close()), wide(t('gDrop'), async () => { s.close(); await Cases.remove(v); redraw(); }, { go: true }))); return; }
     let x = v.title, kind = v.kind; const kinds = h('div'), pick = () => fill(kinds, h('small.dim', { style: 'display:block;padding:0 4px 6px' }, t('nType')), h('div.opt4', { style: '--n:2', role: 'radiogroup' }, ['kNovel', 'kOther'].map((k, i) => h('button.press.opt', { role: 'radio', 'aria-checked': String(i === kind), cls: i === kind ? 'on' : '', onclick: () => { kind = i; pick(); } }, t(k))))); pick(); const go = wide(t('wSave'), async () => { s.close(); await Cases.edit(v, x, kind); PREF.set('shelfKind', kind + 1); redraw(); }, { go: true }), f = field(t('bNameB'), x, '', y => { x = y; go.disabled = !y.trim(); }, { long: true }), s = sheet(t('wEditB'), v.author, f, kinds, pair(wide(t('cancel'), () => s.close()), go)); f.input.focus(); });
   const g = h('div.books', null, l.filter(v => (v.kind || 0) === kind).map(cell)); touch(g, '.bk', (e, target) => { const m = target.closest('[data-more]'); m ? menu(e.v, m) : nav({ tab: 1, view: 'novel', id: e.v.id }); }, (e, target, x, y) => menu(e.v, { x, y })); return h('section.novels', null, g);
 }
 
 // 翻译：用哪家由用户选，密钥是用户自己的，只存在这个浏览器里，不进备份也不同步
 const Speaker = (() => {
-  const KEY = 'kanahajiki-translator', OLD = 'kanahajiki-gemini'; let all = {}, kind = 'google'; try { const o = JSON.parse(localStorage.getItem(KEY)), k = localStorage.getItem(OLD); if (o) ({ all, kind } = o); else if (k) { all = { gemini: { kind: 'gemini', key: k } }; kind = 'gemini'; } } catch (_) {}
+  const KEY = 'kanahajiki-translator', OLD = 'kanahajiki-gemini'; let all = {}, kind = 'google'; try { const o = JSON.parse(localStorage.getItem(KEY)), k = localStorage.getItem(OLD); if (o) ({ all, kind } = o); else if (k) { all = { gemini: { kind: 'gemini', key: k } }; kind = 'gemini'; } } catch (_) {} if (!Tongue.KINDS.includes(kind)) kind = Object.keys(all).find(k => Tongue.KINDS.includes(k)) || 'google';
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ all, kind })); localStorage.removeItem(OLD); } catch (_) {} };
   const S1 = {
     // DeepL 不许网页直接连
     KINDS: Tongue.KINDS.filter(k => k !== 'deepl'), get kind() { return kind; }, at: k => all[k] || { kind: k, key: '', place: '', model: '' }, get ready() { return Tongue.ready(S1.at(kind)); }, name: k => k === 'gemini' ? 'Gemini' : t('nSv_' + k),
-    use(c) { all[c.kind] = c; kind = c.kind; save(); }, drop(k) { delete all[k]; if (kind === k) kind = Object.keys(all)[0] || k; save(); },
+    use(c) { all[c.kind] = c; kind = c.kind; save(); }, drop(k) { delete all[k]; if (kind === k) kind = Object.keys(all)[0] || 'google'; save(); },
     // 译几段；拦下不给译的那一段是空的
     async say(title, from, to, before, items) {
       const c = S1.at(kind), q = Tongue.call(c, title, from, to, before, items);
@@ -5061,14 +5098,16 @@ const Speaker = (() => {
 })();
 // 选翻译服务、填密钥，说明内容会发到哪里；done 收到现在设置好了没有
 // 翻译一本书：拿给 AI 或翻译软件翻好再放回来，或者用翻译服务边看边翻。at 是正在看的那一章；关掉时 done(放进了新的译文没有)
-function translateSheet(v, at, done) {
-  let way = Speaker.ready ? 2 : 0, from = at, much = 0, news = '', copied = false, part = null, same = false, ver = 0, got = false; const to = LANG, hand = matchMedia('(pointer:coarse)').matches && canShare('a.txt', 'text/plain'), body = h('div.col', { style: 'gap:14px' }), s = sheet(t('nTr'), v.title, body), shut = s.close;
+function translateSheet(v, at, done, show, fix) {
+  let way = fix ? 2 : 0, more = !!fix || !Speaker.ready, from = at, much = 0, news = '', copied = false, part = null, same = false, ver = 0, got = false; const to = LANG, hand = matchMedia('(pointer:coarse)').matches && canShare('a.txt', 'text/plain'), body = h('div.col', { style: 'gap:14px' }), s = sheet(t('nTr'), v.title, body), shut = s.close;
   const text = () => way === 1 ? part.text : `${t('nTrPM')}\n\n${Cases.heading(v, to)}\n${part.text}`, p = (x, c) => h('p', { cls: c, style: 'font-size:calc(13*var(--s));line-height:1.5;white-space:pre-line' }, x);
-  const count = async () => { const me = ++ver; part = null; copied = false; draw(); if (way === 2 || same) return; const x = await Cases.sheaf(v, from, to, way === 1 ? Tongue.BOX : [10000, 30000, Infinity][much]); if (me === ver) { part = x; draw(); } };
+  const count = async () => { const me = ++ver; part = null; copied = false; draw(); if (!more || way === 2 || same) return; const x = await Cases.sheaf(v, from, to, way === 1 ? Tongue.BOX : [10000, 30000, Infinity][much]); if (me === ver) { part = x; draw(); } };
   const take = async x => { const n = await Cases.receive(x, v, to); got ||= n > 0; news = n > 0 ? tf('nTrGot', { n }) : t(n < 0 ? 'nTrOther' : 'nTrNot'); n > 0 ? count() : draw(); };
   const paste = async () => { let x = ''; try { x = await navigator.clipboard.readText(); } catch (_) {} if (x) return take(x); let y = ''; const w = sheet(t('nTrPaste'), '', area('', '', z => { y = z; }, 6), pair(wide(t('cancel'), () => w.close()), wide(t('xIn'), () => { w.close(); take(y); }, { go: true }))); w.e.querySelector('textarea').focus(); };
   const give = () => { const f = new File([text()], `${v.title} ${partName(v, from)}`.replace(/[\\/:*?"<>|\n]/g, '_').slice(0, 80) + '.txt', { type: 'text/plain' }); if (hand) return shareFile(f); const u = URL.createObjectURL(f), a = h('a', { href: u, download: f.name }); a.click(); setTimeout(() => URL.revokeObjectURL(u), 30000); };
   function draw() { const has = part?.count > 0, off = (b, x) => { b.disabled = x; return b; };
+    // 平常只要点一下；自己拿出去翻、换别的服务都收在“其他方式”里
+    if (!more) return fill(body, p(same ? t('nTrSame') : tf('nTrEasy', { s: Speaker.name(Speaker.kind) }), 'dim'), pair(off(wide(t('nTrMore'), () => { more = true; count(); }), same), off(wide(t('nBoth'), () => { v.both = true; Cases.keep(v, {}); s.close(); show?.(); }, { go: true }), same)));
     fill(body, segments('caps', tl('nTrWays'), way, i => { way = i; news = ''; count(); }, t('nTr')), p(same ? t('nTrSame') : tl('nTrNotes')[way], 'dim'),
       way < 2 && !same && [v.names.length > 1 && select(t('nTrAt'), v.names.map((_, i) => [i, partName(v, i)]), from, i => { from = i; news = ''; count(); }), way === 0 && h('div.opt4', { style: '--n:3', role: 'radiogroup' }, tl('nTrMany').map((x, i) => h('button.press.opt', { role: 'radio', 'aria-checked': String(i === much), cls: i === much ? 'on' : '', onclick: () => { much = i; news = ''; count(); } }, x))), p(news || (part ? part.count ? tf('nTrPart', { n: part.count, c: part.size }) : t('nTrNone') : '\u00a0'), news ? 'acc' : 'dim'),
         pair(off(wide(t(hand ? 'xShare' : 'xOut'), give), !has), off(wide(t(copied ? 'wCopied' : 'nCopy'), async () => { await copy(text()); copied = true; news = ''; draw(); }, { go: !copied }), !has)), pair(wide(t('nTrFile'), () => chooseFile('', async f => take(f.size < 2e7 ? Novels.decode(new Uint8Array(await f.arrayBuffer())) : ''))), wide(t('nTrPaste'), paste, { go: copied }))],
@@ -5094,7 +5133,7 @@ const SERIF = l => (l === 'ja' ? '"Yu Mincho","Hiragino Mincho ProN","Noto Serif
 function novelPage(r) {
   const v = Cases.get(r.id), page = h('div.page.rd'); if (!v) { setTimeout(home1); return { e: page, leave() {} }; }
   const id = k => v.kind === 1 && OWN.has(k) ? k + '.1' : k, get = k => PREF.get(id(k), k === 'nRoll' && v.kind === 1 ? 1 : USUAL[k]), put1 = (k, x) => PREF.set(id(k), x), box = h('div.rdbox', { tabindex: -1 }), fName = h('span.grow'), fPage = h('span'), fAll = h('span'), foot = h('div.rdfoot', null, fName, fPage, fAll), top = h('div.lhead.safe'), low = h('div.lbar'), navs = h('div.navs.lift.rdkeys'); low.append(navs); page.append(top, h('div.rdmid', null, box, foot), low);
-  let site = { part: clamp(v.part, 0, v.names.length - 1), para: v.para, char: v.char }, secs = [], leaf = 0, W = 0, bars = false, panel = 0, tab = 0, tocTab = 0, seek = false, kept = false, auto = false, held = null, dead = false, job = 0, lang = 'zh-CN', heldAt = 0, from0 = null, news = '', labor = 0; const drafts = new Map(), foreign = () => from0 !== null && from0 !== LANG.split('-')[0], to = () => v.both && foreign() ? LANG : '', own = p => [...p.childNodes].filter(n => !n.classList?.contains('alt')).map(n => n.textContent).join(''); const texts = new Map(), GAP = 40, rolls = () => get('nRoll') === 1, still = () => calm.matches || get('nRoll') === 3, lamp = glow();
+  let site = { part: clamp(v.part, 0, v.names.length - 1), para: v.para, char: v.char }, secs = [], leaf = 0, W = 0, bars = false, panel = 0, tab = 0, tocTab = 0, seek = false, kept = false, auto = false, held = null, dead = false, job = 0, lang = 'zh-CN', heldAt = 0, from0 = null, some = false, news = '', labor = 0; const drafts = new Map(), foreign = () => from0 !== null && from0 !== LANG.split('-')[0], to = () => v.both && foreign() ? LANG : '', able = () => foreign() && (some || Speaker.ready), own = p => [...p.childNodes].filter(n => !n.classList?.contains('alt')).map(n => n.textContent).join(''); const texts = new Map(), GAP = 40, rolls = () => get('nRoll') === 1, still = () => calm.matches || get('nRoll') === 3, lamp = glow();
   const lines = async i => { if (!texts.has(i)) { texts.set(i, await Cases.lines(v.id, i)); if (texts.size > 5) for (const k of texts.keys()) if (Math.abs(k - i) > 2) { texts.delete(k); break; } } return texts.get(i); };
 
   // 一章的内容。中文段首空两格，日文空一格；日文的对话不空
@@ -5115,9 +5154,9 @@ function novelPage(r) {
   function fillIn(part, m) { const s = secs.find(s => s.chap === part); if (!s) return; const me = now(), p = paraOf(me, site.para), y = p?.getBoundingClientRect().top; for (const e of s.children) { const i = +e.dataset.i; if (m.has(i)) under(e, m.get(i)); }
     if (rolls()) { if (p) box.scrollTop += p.getBoundingClientRect().top - y; lastY = null; more(); } else if (s === secs[0]) { s.n = pages(s); if (p && !from) { leaf = site.para || site.char ? clamp(pageAt(s, place(p, site.char).left), 0, s.n - 1) : 0; s.style.transition = ''; s.style.transform = `translateX(${-leaf * (W + GAP)}px)`; } } told(); }
   const said = k => { if (news === k) return; news = k; fill(fName, k && (k === 'nTrDo' ? h('span', null, t(k)) : h('button.acc', { onclick: () => k === 'nTrKey' ? askKey() : work() }, t(k)))); foot.classList.toggle('told', !!k); };
-  const askKey = () => translateSheet(v, site.part, async got => { if (got) drafts.clear(); else if (!Speaker.ready && v.both && !await Cases.drafted(v.id, LANG)) { v.both = false; Cases.keep(v, {}); } if (dead) return; lay(); if (panel) drawPanel(true); work(); });
+  const askKey = () => translateSheet(v, site.part, async got => { if (got) { some = true; drafts.clear(); } else if (!Speaker.ready && v.both && !await Cases.drafted(v.id, LANG)) { v.both = false; Cases.keep(v, {}); } if (dead) return; lay(); if (panel) drawPanel(true); work(); }, null, true);
   async function work() {
-    const me = ++labor, on = () => me === labor && !dead; if (!to()) return said(''); if (!Speaker.ready) { const any = await Cases.drafted(v.id, to()); return on() && said(any ? '' : 'nTrKey'); } let quick = true, last = [];
+    const me = ++labor, on = () => me === labor && !dead; if (!to()) return said(''); if (!Speaker.ready) return said(''); let quick = true, last = [];
     try { while (on()) {
       const at = site.part + '/' + site.para; let n = site.part, room = Tongue.AHEAD, todo = [];
       // 这一章剩下的不够看，就接着翻下一章的开头
@@ -5264,7 +5303,7 @@ function novelPage(r) {
     // 单手模式只有左右翻页时有用
     const one = (e, off) => { e.disabled = !!off; return e; };
     const body = tab === 1 ? h('div.opt4', { style: '--n:2;margin-top:14px', role: 'radiogroup' }, fonts.map(([k, s]) => h('button.press.opt', { role: 'radio', 'aria-checked': String(k === f), cls: k === f ? 'on' : '', style: 'min-height:64px;font-size:calc(15*var(--s))', onclick: () => { set('nFont', k); again(); } }, h('span', { style: `display:block;font-size:1.3em;font-family:${k === 'serif' ? SERIF(lang) : k === 'round' ? stack('own', lang) : k ? `"own-${k}",${SYS}` : 'system-ui,sans-serif'}` }, '永あ'), s)))
-      : tab === 2 ? [h('div.setr', null, row(t('nAuto'), h('div.row', { style: 'gap:10px' }, slide('nAuto', 0, 9, 1, () => '', x => { put1('nAuto', x); draw(); again(); }), h('button.press.opt', { cls: auto ? 'on' : '', style: 'padding:0 14px;white-space:nowrap;flex:none', onclick: () => { auto = !auto; if (auto) { Player.pause(); bars = false; setPanel(0); } wake(); draw(); again(); } }, t(auto ? 'nStop' : 'nStart') + (rolls() ? '' : ' · ' + tf('dSec', { n: secs1() }))))), chips(t('ruby'), 'nRuby', tl('nRubys')), get('nRuby') === 1 && h('small.dim.full', null, t('nRubyN')), chips(t('nAwake'), 'nAwake', tl('nAwakes'))), one(flip(t('nBoth'), !!v.both && foreign(), x => { v.both = x; Cases.keep(v, {}); lay(); if (x && !Speaker.ready) Cases.drafted(v.id, LANG).then(any => any ? work() : askKey()); else work(); }), !foreign()), one(flip(t('nHand'), get('nHand') === 1, x => { put1('nHand', +x); }), rolls()), one(flip(t('nInfo'), get('nInfo') === 1, x => { put1('nInfo', +x); told(); }))]
+      : tab === 2 ? [h('div.setr', null, row(t('nAuto'), h('div.row', { style: 'gap:10px' }, slide('nAuto', 0, 9, 1, () => '', x => { put1('nAuto', x); draw(); again(); }), h('button.press.opt', { cls: auto ? 'on' : '', style: 'padding:0 14px;white-space:nowrap;flex:none', onclick: () => { auto = !auto; if (auto) { Player.pause(); bars = false; setPanel(0); } wake(); draw(); again(); } }, t(auto ? 'nStop' : 'nStart') + (rolls() ? '' : ' · ' + tf('dSec', { n: secs1() }))))), chips(t('ruby'), 'nRuby', tl('nRubys')), get('nRuby') === 1 && h('small.dim.full', null, t('nRubyN')), chips(t('nAwake'), 'nAwake', tl('nAwakes'))), one(flip(t('nBoth'), !!v.both && able(), x => { v.both = x; Cases.keep(v, {}); lay(); work(); }), !able()), one(flip(t('nHand'), get('nHand') === 1, x => { put1('nHand', +x); }), rolls()), one(flip(t('nInfo'), get('nInfo') === 1, x => { put1('nInfo', +x); told(); }))]
       : [h('div.setr', null, row(t('size'), slide('nSize', 12, 48, 1, x => x)), chips(t('nBold'), 'nBold', tl('nBolds')), row(t('nSpace'), slide('nSpace', 12, 30, 1, x => (x / 10).toFixed(1))), row(t('nPara'), slide('nPara', 0, 200, 10, x => (x / 100).toFixed(2))), row(t('nSide'), slide('nSide', 6, 60, 2, x => x)), chips(t('nIndent'), 'nIndent', tl('nIndents')), row(t('nTone'), dots(tone, k => { put1('nTone', k); dress(); draw(); again(); })), tone === 6 && row('', h('div.pair', null, dye('nBg'), dye('nInk'))), row(t('nFlip'), opts([0, 1, 3].map(i => [i, names[i]]), get('nRoll'), k => set('nRoll', k)))), flip(t('nProg'), get('nProg') === 1, x => { put1('nProg', +x); draw(); })];
     const seg = segments('caps', [t('wView'), t('font'), t('nMore')], tab, i => { tab = i; again(); }, t('settings')); put(box1, [seg, body]); return () => seg.show(tab);
   }
@@ -5278,7 +5317,7 @@ function novelPage(r) {
     let wait = 0; const look = s => { const me = ++ver, q = s.trim().toLowerCase(); clearTimeout(wait); if (!q) return show(); wait = setTimeout(async () => { const o = []; for (let i = 0; i < v.names.length && o.length < 200; i++) { const l = await Cases.lines(v.id, i); if (me !== ver) return; l.forEach((y, k) => { const x = Novels.plain(y), at = x.toLowerCase().indexOf(q); if (at >= 0 && o.length < 200) o.push([{ part: i, para: k, char: at }, x.slice(Math.max(0, at - 12), at + 48)]); }); } fill(list, o.length ? o.map(([x, s]) => item(s, partName(v, x.part), false, x)) : none(t('wFindN'))); }, 300); }, i = h('input', { placeholder: t('nFind'), 'aria-label': t('wFind'), type: 'search', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search', oninput: () => { clear.hidden = !i.value; look(i.value); }, onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) i.blur(); } }), clear = btn('ib', t('wFindX'), () => { i.value = ''; clear.hidden = true; look(''); i.focus(); }, icon('Close', 16)), f = h('label.fbox', null, icon('Search', 19, 'dim'), i, clear); clear.hidden = true;
     const find = ib('Search', t('wFind'), () => { seek = !seek; f.hidden = !seek; find.classList.toggle('acc', seek); if (seek) i.focus(); else if (i.value) { i.value = ''; clear.hidden = true; look(''); } }, 20); find.classList.toggle('acc', seek); f.hidden = !seek; e.append(h('div.row', { style: 'gap:8px' }, seg, find), f, list); return () => { show(); seg.show(tocTab); };
   }
-  const fresh = !v.part && !v.para && !v.char; bars = rolls(); dress(); draw(); const ready = Cases.tongue(v).catch(() => '').then(x => { from0 = x; if (dead) return; const p = lay(); work(); return p; }); Cases.enter(v); if (v.kind === 1 && fresh && v.names.length > 2) setPanel(3);
+  const fresh = !v.part && !v.para && !v.char; bars = rolls(); dress(); draw(); const ready = Promise.all([Cases.tongue(v).catch(() => ''), Cases.drafted(v.id, LANG)]).then(([x, y]) => { from0 = x; some = y; if (dead) return; const p = lay(); work(); return p; }); Cases.enter(v); if (v.kind === 1 && fresh && v.names.length > 2) setPanel(3);
   return { e: page, ready() { box.focus({ preventScroll: true }); }, opened: ready, resize: () => lay(),
     key(e) { if (panel) return false; const d = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, ' ': 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 }[e.key]; if (!d) return false; turn(e.key === ' ' && e.shiftKey ? -1 : d); return true; }, search() { if (panel !== 3) setPanel(3); if (!seek) panelEl.querySelector('.ib').click(); else panelEl.querySelector('input,textarea').focus(); },
     back() { if (panel) { setPanel(0); return true; } }, leave() { dead = true; job++; labor++; off(); lamp(0); stopGlide(); clearTimeout(autoAt); cancelAnimationFrame(run1); document.removeEventListener('visibilitychange', seen); if (mine()) Player.quit(); secs.forEach(s => s.free()); secs = []; Cases.leave(); } };
@@ -5425,7 +5464,7 @@ function settingsPage(r) {
   const drawVoice = async () => { await Player.wait(); const l = Player.ofLang('ja'); fill(voice, group(t('voice'), flip(t('xRec'), PREF.get('sound', true), v => Player.set('sound', v), { icon: 'Mic' }), l.length > 1 && choice(t('vVoice'), [['', t('vDefault')], ...l.map(v => [v.voiceURI, v.name.replace(/^Microsoft | - .*$/g, '') + (v.localService ? '' : ` · ${t('vNet')}`)])], l.some(v => v.voiceURI === PREF.get('vVoice', '')) ? PREF.get('vVoice', '') : '', v => Player.set('vVoice', v), { icon: 'Person' }), choice(t('pSleep'), Player.SLEEPS.map(n => [n, n ? tf('pMin', { n }) : t('pOff')]), Player.sleep, Player.rest, { icon: 'Moon' }), !l.length && line(t('vNone'), { icon: 'Info', note: t('vNoneW'), warn: true }), line(t('vTry'), { icon: 'Speaker', go: () => Player.say('こんにちは。日本語の発音を確認します。'), end: icon('Play', 18, 'acc') }))); };
   fill(voice, group(t('voice'), line(t('vTry'), { icon: 'Speaker' }))); drawVoice(); drawSync(); const first = Store.book(Store.past()[0]?.book) || Store.books[0];
   fill(page, h('div.wrap.big', null, h('h1.bigt', { style: 'padding:12px 4px 0;font-size:calc(26*var(--s))' }, t('settings')), h('div.cols', null,
-    h('div', null, group(t('general'), choice(t('lang'), [['', t('sys')], ...Object.entries(LANGS)], PREF.get('language', ''), async v => { PREF.set('language', v); await useLang(); refresh(); }, { icon: 'Globe' }), line(t('color'), { icon: 'Drop', go: () => nav({ tab: 3, view: 'color' }) }), line(t('font'), { icon: 'Letter', go: () => nav({ tab: 3, view: 'font' }) }), choice(t('zUi'), steps('ui'), sizeOf('ui'), v => setSize('ui', v), { icon: 'Frame' }), flip(t('float'), PREF.get('floatBar', true), v => { PREF.set('floatBar', v); barRoom(); }, { icon: 'Dock' }), choice(t('nAwake'), tl('nAwakes').map((s, i) => [i, s]), PREF.get('cAwake', 0), v => PREF.set('cAwake', v), { icon: 'Bulb' }), line(t('nSv'), { icon: 'Chat', value: Speaker.ready ? Speaker.name(Speaker.kind) : t('nKeyOff'), go: () => translatorSheet(refresh) })),
+    h('div', null, group(t('general'), choice(t('lang'), [['', t('sys')], ...Object.entries(LANGS)], PREF.get('language', ''), async v => { PREF.set('language', v); await useLang(); refresh(); }, { icon: 'Globe' }), line(t('color'), { icon: 'Drop', go: () => nav({ tab: 3, view: 'color' }) }), line(t('font'), { icon: 'Letter', go: () => nav({ tab: 3, view: 'font' }) }), choice(t('zUi'), steps('ui'), sizeOf('ui'), v => setSize('ui', v), { icon: 'Frame' }), flip(t('float'), PREF.get('floatBar', true), v => { PREF.set('floatBar', v); barRoom(); }, { icon: 'Dock' }), choice(t('nAwake'), tl('nAwakes').map((s, i) => [i, s]), PREF.get('cAwake', 0), v => PREF.set('cAwake', v), { icon: 'Bulb' })),
       keys, group(t('wType'), choice(t('openK'), [[false, t('openKeep')], [true, t('openNew')]], G.openNew, v => G.put('openNew', v), { icon: 'Pen' }), flip(t('autonext'), G.autoNext, v => G.put('autoNext', v), { icon: 'Skip' }), choice(t('pos'), [[false, t('top')], [true, t('bottom')]], G.atBottom, v => G.put('atBottom', v), { icon: 'Frame' }), choice(t('phys'), t('physs').map((s, i) => [i, s]), G.phys, v => { G.phys = v; }, { icon: 'Keyboard' }), fold(t('keysH'), t('keysN'), { icon: 'Help' })), voice),
     h('div', null, sync, group(t('files'), line(t('import'), { icon: 'In', go: () => pickFile() }), line(t('export'), { icon: 'Out', go: () => nav({ tab: 1, view: 'export', books: [] }) }), first && line(t('cTitle'), { icon: 'Tick', go: () => nav({ tab: 1, view: 'check', book: first.name }) }), line(t('xPrompt'), { icon: 'Chat', go: () => nav({ tab: 3, view: 'prompt' }) })),
       group(t('about'), line(t('ver'), { icon: 'Info', value: VERSION }), line(t('author'), { icon: 'Person', value: 'GXGLoveYoimiya' }), site(t('blog'), BLOG, 'Home'), site(t('donate'), DONATE, 'Heart'), fold(t('log'), () => t('logP') + '\n\n' + G.log.join('\n'), { icon: 'Toc' }), INSTALL.ask && line(t('install'), { icon: 'Dock', go: () => { INSTALL.ask.prompt(); INSTALL.ask = null; refresh(); } })),
