@@ -1795,12 +1795,12 @@ const Meanings = (() => {
   class Meanings {
     constructor(words, endings) {
       this.words = words; this.rules = new Map(); this.longest = 0; for (const l of endings.split('\n')) { const f = l.split('\t'); if (f.length !== 4) continue; let g = this.rules.get(f[0]); if (!g) this.rules.set(f[0], g = []); g.push(f); this.longest = Math.max(this.longest, f[0].length); }
-      const keys = [], common = []; this.starts = new Map(); let top = '';
+      const keys = [], common = [], rank = new Uint8Array(words.size).fill(25); this.starts = new Map(); let top = '';
       words.each((n, l) => {
         const a = l.indexOf('\t'), b = l.indexOf('\t', a + 1); for (const x of l.slice(0, b).split(/[;\t]/)) { const s = x.replace(/^~/, ''), i = s.indexOf('='), t = i < 0 ? s : s.slice(0, i); if (t) keys.push(hashOf(hira(t)) * M + n); }
-        if (l.indexOf('c', l.lastIndexOf('\t')) >= 0) common.push(n); const z = hira(l[a + 1] === '~' ? l[a + 2] : l[a + 1] || ' '), s = PLAIN[z] || z; if (s >= 'あ' && s <= 'わ' && s > top) { this.starts.set(s, n); top = s; }
+        if (l.indexOf('c', l.lastIndexOf('\t')) >= 0) { const c = l.charCodeAt(l.length - 1) - 65; common.push(n); rank[n] = c >= 0 && c < 26 ? c : 24; } const z = hira(l[a + 1] === '~' ? l[a + 2] : l[a + 1] || ' '), s = PLAIN[z] || z; if (s >= 'あ' && s <= 'わ' && s > top) { this.starts.set(s, n); top = s; }
       });
-      this.keys = Float64Array.from(keys).sort(); this.common = common; this.size = words.size;
+      this.keys = Float64Array.from(keys).sort(); this.common = common; this.rank = rank; /* 真正天天用的，翻词典时列它们 */ this.basic = common.filter(n => rank[n] <= 9); this.size = words.size;
     }
     entry(n) { return new Entry(n, this.words.get(n)); }
     exact(s) { if (!s) return []; const t = hira(s), from = hashOf(t) * M, K = this.keys; let a = 0, b = K.length; while (a < b) { const m = a + b >> 1; if (K[m] < from) a = m + 1; else b = m; } const o = []; for (; a < K.length && K[a] < from + M; a++) { const n = K[a] - from; if (o.some(e => e.n === n)) continue; const e = this.entry(n); if (e.forms.some(x => hira(x) === t) || e.all.some(x => hira(x) === t)) o.push(e); } return o; }
@@ -1833,19 +1833,19 @@ const Meanings = (() => {
       return best.slice(0, MOST);
     }
     // 词典页里搜：日语按写法和读音，先是正好的，再是开头一样的；gloss 是释义，也按意思找。罗马字当假名再找一遍
-    search(s0, gloss, limit = 200) {
+    search(s0, gloss, limit = 200, roman = false) { // roman：罗马字正好拼成常用词时排在释义前面
       const s = s0.trim().toLowerCase(); if (!s) return []; let o = new Set(), sure = 0; const latin = !/[^\0-\u024f]/.test(s), q = latin ? kanaOf(s) : hira(s), used = this.used ||= new Set(this.common), first = l => { const a = l.filter(n => used.has(n)), b = l.filter(n => !used.has(n)); return a.concat(b); }, put = l => { for (const n of l) o.add(n); };
       if (q) {
-        for (const [x, k] of this.bases(q)) for (const e of this.exact(x).sort((a, b) => b.common - a.common)) if (e.fits(k)) o.add(e.n); sure = o.size; const common = [], rest = [];
+        for (const [x, k] of this.bases(q)) for (const e of this.exact(x).sort((a, b) => this.rank[a.n] - this.rank[b.n])) if (e.fits(k)) o.add(e.n); sure = o.size; const common = [], rest = [];
         this.words.each((n, l) => { const end = l.indexOf('\t', l.indexOf('\t') + 1); if (hira(l.slice(0, end)).split(/[;\t]/).some(x => x.startsWith(q, x[0] === '~' ? 1 : 0))) (l.indexOf('c', l.lastIndexOf('\t')) > 0 ? common : rest).push(n); });
-        put(common); if (common.length + rest.length < limit * 4 || q.length > 1) if (o.size < limit) put(rest);
+        common.sort((a, b) => this.rank[a] - this.rank[b]); put(common); if (common.length + rest.length < limit * 4 || q.length > 1) if (o.size < limit) put(rest);
       }
       if (s.length > 1 || han(s)) {
         const best = [], good = [], more = [], at = new Map();
-        for (const g of gloss) g.each((n, l0) => { if (!l0) return; const l = l0.toLowerCase(); let i = l.indexOf(s), k = 3, p = i; if (i < 0) return; while (i >= 0 && k > 1) { const a = l[i - 1], b = l[i + s.length]; const z = Math.min(k, (a === undefined || EDGE.has(a)) && (b === undefined || EDGE.has(b)) ? 1 : latin && (a && LETTER.test(a) || b && LETTER.test(b)) ? 3 : 2); if (z < k) { k = z; p = i; } i = l.indexOf(s, i + 1); } if (k === 1 && !(at.get(n) <= p)) at.set(n, p); (k === 1 ? best : k === 2 ? good : more).push(n); });
-        // 写在释义越前面的，越是这个词的主要意思
+        for (const g of gloss) g.each((n, l0) => { if (!l0) return; const l = l0.toLowerCase(); let i = l.indexOf(s), k = 3, p = i; if (i < 0) return; while (i >= 0 && k > 1) { const a = l[i - 1], b = l[i + s.length]; const z = Math.min(k, (a === undefined || EDGE.has(a)) && (b === undefined || EDGE.has(b) || b === '的' && (i + s.length + 1 >= l.length || EDGE.has(l[i + s.length + 1]))) ? 1 : latin && (a && LETTER.test(a) || b && LETTER.test(b)) ? 3 : 2); if (z < k) { k = z; p = i; } i = l.indexOf(s, i + 1); } if (k === 1) { const c = l.slice(0, p).split('\x1f'), w = (c.length - 1) * 6 + Math.floor(Math.min(c.at(-1).length, 18) / 3) + this.rank[n]; if (!(at.get(n) <= w)) at.set(n, w); } (k === 1 ? best : k === 2 ? good : more).push(n); });
+        // 写在释义越前面的，越是这个词的主要意思；再看这个词有多常用
         best.sort((a, b) => at.get(a) - at.get(b) || a - b);
-        const had = [...o], exact = first(best); o = new Set(); if (latin || !had.length) { /* 拼成假名正好是常用词的，如 neko，排在生僻的英文释义前面 */ put(exact.filter(n => used.has(n))); put(had.slice(0, sure).filter(n => used.has(n))); put(exact); put(had); } else { put(had); put(exact); } put(first(good)); if (!latin || !o.size) put(first(more));
+        const had = [...o], exact = first(best); o = new Set(); if (latin && roman) put(had.slice(0, sure).filter(n => used.has(n))); if (latin || !had.length) { /* 拼成假名正好是常用词的，如 neko，排在生僻的英文释义前面 */ put(exact.filter(n => used.has(n))); put(had.slice(0, sure).filter(n => used.has(n))); put(exact); put(had); } else { /* 写法正好一样的常用词在最前；不常用的多半是碰巧同形，如“吃”“朋友”，让几个意思对得上的先来 */ const top = had.slice(0, sure); put(top.filter(n => used.has(n))); put(exact.slice(0, 5)); put(top); put(exact); put(had); } put(first(good)); if (!latin || !o.size) put(first(more));
       }
       return [...o].slice(0, limit);
     }
@@ -2846,10 +2846,10 @@ const Store = (() => {
     const own = lang === 'zh-HK' ? 'zh-TW' : ['zh-CN', 'zh-TW', 'ko', 'pt', 'es', 'fr', 'de', 'ru'].includes(lang) ? lang : 'en';
     const [m, mine, en] = await Promise.all([mean ||= Promise.all([pack('words'), source.endings(), lexicon()]).then(([w, e]) => new Meanings(w, e)).catch(e => { mean = null; throw e; }), pack(own), pack('en')]);
     dictionary.ready = own;
-    return { m, english: n => Meanings.senses(en.get(n)), senses: n => { const l = Meanings.senses(mine.get(n)); return own === 'en' || !l.length ? l : Meanings.fill(l, Meanings.senses(en.get(n))); }, // 只有英文意思的排到最后，正好搜的就是那个词时除外
-      search: q => { const l = m.search(q, own === 'en' ? [en] : [mine, en]), s = q.trim(), top = n => { if (mine.get(n)) return true; const e = m.entry(n); return e.forms.includes(s) || e.all.includes(s); }; return [...l.filter(top), ...l.filter(n => !top(n))]; },
+    return { m, english: n => Meanings.senses(en.get(n)), senses: n => { const l = Meanings.senses(mine.get(n)); return own === 'en' || !l.length ? l : Meanings.fill(l, Meanings.senses(en.get(n))); }, // 只有英文意思的不列，除非搜的正好是那个词、又没有别的
+      search: q => { const l = m.search(q, own === 'en' ? [en] : [mine, en], 200, ['zh-CN', 'zh-TW', 'ko'].includes(own)), s = q.trim(), a = l.filter(n => mine.get(n)), b = l.filter(n => !mine.get(n)), same = n => { const e = m.entry(n); return e.forms.includes(s) || e.all.includes(s); }; return !a.length ? b : a.slice(0, 12).some(same) ? a : [...b.filter(same), ...a]; },
       // 翻词典时列哪些词：常用的和全部。界面语言译得够全时，只有英文意思的不列
-      get shelves() { if (!packs.get(own).shelves) { const has = []; mine.each((n, x) => { if (x && n < m.size) has.push(n); }); const s = new Set(has), a = m.common.filter(n => s.has(n)), full = a.length >= m.common.length * .95; packs.get(own).shelves = full ? [a, has] : [m.common, Array.from({ length: m.size }, (_, i) => i)]; } return packs.get(own).shelves; },
+      get shelves() { if (!packs.get(own).shelves) { const has = []; mine.each((n, x) => { if (x && n < m.size) has.push(n); }); const s = new Set(has), a = m.basic.filter(n => s.has(n)), full = a.length >= m.basic.length * .95; packs.get(own).shelves = full ? [a, has] : [m.basic, Array.from({ length: m.size }, (_, i) => i)]; } return packs.get(own).shelves; },
       // 把词条变成单词表里那样的词；form 是课文里的写法
       word(e, form = '') { const k = !form ? e.writes.slice(0, 3) : e.forms.includes(form) ? [form] : !e.writes.length && !e.common ? e.forms.slice(0, 1) : [], y = e.all.includes(form) ? form : k.length ? e.readsOf(k[0])[0] : e.reads[0]; let l = []; if (!e.forms.length) l = lex.reading(y).filter(x => !x.writes.length); else for (const x of [...k, ...e.writes]) if ((l = lex.find(y, x)).length) break; l = l.map(x => x.read(y)).filter(Boolean); const r = l.length && l.every(x => String(x.a) === String(l[0].a)) ? l[0] : null; return new Words.Word({ y, k, a: r?.a || [], doubt: r && !r.a?.length ? r.maybe || [] : [] }); } };
   }
@@ -4746,11 +4746,13 @@ const classesOf = e => { const l = tl('lPos'), both = e.kind.includes('I') && e.
 const meaningsHtml = l => l.map((s, i) => { const f = [...s.flags].map(c => 'asvh'.indexOf(c)).filter(k => k >= 0).map(k => tl('lFlag')[k]).join('·'); return `<div>${l.length > 1 ? `<span class="dim">${i + 1}</span>&ensp;` : ''}${f ? `<span class="dim">(${esc(f)}) </span>` : ''}${esc(s.text)}</div>`; }).join('');
 // 一个词：写法、读音和音调、词性、意思。form 是课文里用的写法；full 时还带上别的常见写法。没有界面语言的意思时才显示英文
 function entryHtml(d, e, form = '', full = true) {
-  const w = d.word(e, form), i = Store.info(w), f = !form && e.kana && w.k.length ? Object.assign(Object.create(Object.getPrototypeOf(i)), i, { uk: true }) : i, mine = d.senses(e.n), rest = (bitsOf(w, f) ? f.k.slice(1) : f.k).join('・'), more = full ? [...new Set([...e.writes.filter(x => !w.k.includes(x)), ...e.reads.filter(x => x !== w.y)])].slice(0, 4) : [], c = classesOf(e);
-  return `<div class="wd lxw"><span class="rl">${furiHtml(w, f, VIEW.acc)}</span>${circles(w, VIEW.acc)}${rest ? ` <small class="dim">${esc(rest)}</small>` : ''}</div>${c ? `<small class="dim">${esc(c)}</small>` : ''}<div class="mn lxm">${meaningsHtml(mine.length ? mine : d.english(e.n))}</div>${more.length ? `<div class="wd lxe">${esc(t('lAlso'))}&ensp;${esc(more.join('・'))}</div>` : ''}`;
+  const w = d.word(e, form), mine = d.senses(e.n), more = full ? [...new Set([...e.writes.filter(x => !w.k.includes(x)), ...e.reads.filter(x => x !== w.y)])].slice(0, 4) : [], c = classesOf(e);
+  return `${headHtml(w, e, form)}${c ? `<small class="dim">${esc(c)}</small>` : ''}<div class="mn lxm">${meaningsHtml(mine.length ? mine : d.english(e.n))}</div>${more.length ? `<div class="wd lxe">${esc(t('lAlso'))}&ensp;${esc(more.join('・'))}</div>` : ''}`;
 }
-// 收着时一个词一行：左边读音和写法，右边意思；点一下展开，再点收起，点喇叭朗读
-const lineInner = (d, n, open) => { const e = d.m.entry(n); if (open) return `<div class="gmain lxo">${entryHtml(d, e)}<button class="ib lxsay" aria-label="${esc(t('wSay'))}">${icon('Speaker', 21).outerHTML}</button></div>`; const w = d.word(e), l = d.senses(n), k = e.kana ? '' : w.k[0]; return `<span class="wd lxa"><span>${esc(w.y)}</span>${k ? `<small class="dim cut">${esc(k)}</small>` : ''}</span><span class="mn lxb cut">${esc((l.length ? l : d.english(n)).slice(0, 3).map(x => x.text).join(/^(zh|ja)/.test(LANG) ? '；' : '; '))}</span>`; };
+// 第一行：写法，上面注音，后面音调
+function headHtml(w, e, form = '') { const i = Store.info(w), f = !form && e.kana && w.k.length ? Object.assign(Object.create(Object.getPrototypeOf(i)), i, { uk: true }) : i, rest = (bitsOf(w, f) ? f.k.slice(1) : f.k).join('・'); return `<div class="wd lxw"><span class="rl">${furiHtml(w, f, VIEW.acc)}</span>${circles(w, VIEW.acc)}${rest ? ` <small class="dim">${esc(rest)}</small>` : ''}</div>`; }
+// 上面是写法和读音，下面是头几个意思，写不下就换行；点一下展开，再点收起，点喇叭朗读
+const lineInner = (d, n, open) => { const e = d.m.entry(n); if (open) return `<div class="gmain lxo">${entryHtml(d, e)}<button class="ib lxsay" aria-label="${esc(t('wSay'))}">${icon('Speaker', 21).outerHTML}</button></div>`; const l = d.senses(n), m = l.length ? l : d.english(n); return `<div class="gmain lxa">${headHtml(d.word(e), e)}<div class="mn lxm lxb">${esc(m.slice(0, 3).map(x => x.text).join(/^(zh|ja)/.test(LANG) ? '；' : '; '))}${m.length > 3 ? `<span class="dim">&ensp;${esc(t('more'))}</span>` : ''}</div></div>`; };
 const lineHtml = (d, n, i, open) => `<div class="lx press${open ? ' open' : ''}" data-n="${i}" role="button" tabindex="0" aria-expanded="${open}">${lineInner(d, n, open)}</div>`;
 // 点在喇叭上就朗读，不收起
 const lineTap = (d, n, target) => { if (!target?.closest?.('.lxsay')) return false; sayEntry(d, d.m.entry(n)); return true; };
@@ -4765,7 +4767,7 @@ function lexiconPage() {
     if (!d || gone) return; list?.stop(); list = null; const q = LEXI.q.trim(), often = PREF.get('lOften') !== false; if (top === 0) LEXI.open = -1; side.hidden = !!q; base = 0; row = -1;
     if (q) { fill(bar); ids = d.search(q); if (!ids.length) return fill(box, h('p.empty', null, t('wFindN'))); }
     else { const full = ids = d.shelves[often ? 0 : 1]; const at = c => { const n = d.m.starts.get(c) ?? 0; let a = 0, b = ids.length; while (a < b) { const m = a + b >> 1; if (ids[m] < n) a = m + 1; else b = m; } return a; }; heads = [...ROWS].map(at); if (!often) { row = Math.max(0, heads.findLastIndex(x => x <= top)); base = heads[row]; ids = full.slice(base, heads[row + 1] ?? full.length); } fill(bar, segments('lite', [t('lOften'), t('lAll')], often ? 0 : 1, i => { PREF.set('lOften', !i); draw(0); }, t('dict'))); bar.firstChild.classList.add('even'); }
-    list = blocks(page, [...ids], (_, i) => show(i), { size: 40, est: 46 }); fill(box, list, row >= 0 && row < ROWS.length - 1 && wide(ROWS[row + 1], () => draw(heads[row + 1])), !q && h('p.dim', { style: 'font-size:calc(12*var(--s));padding:16px 0' }, t('lFrom'))); touch(list, '.lx', (e, target) => { const i = +e.dataset.n, was = LEXI.open; if (lineTap(d, ids[i], target)) return; LEXI.open = was === ids[i] ? -1 : ids[i]; for (const x of list.querySelectorAll('.lx')) if (ids[+x.dataset.n] === was || x === e) lineSet(d, x, ids[+x.dataset.n], ids[+x.dataset.n] === LEXI.open); });
+    list = blocks(page, [...ids], (_, i) => show(i), { size: 40, est: 80 }); fill(box, list, row >= 0 && row < ROWS.length - 1 && wide(ROWS[row + 1], () => draw(heads[row + 1])), !q && h('p.dim', { style: 'font-size:calc(12*var(--s));padding:16px 0' }, t('lFrom'))); touch(list, '.lx', (e, target) => { const i = +e.dataset.n, was = LEXI.open; if (lineTap(d, ids[i], target)) return; LEXI.open = was === ids[i] ? -1 : ids[i]; for (const x of list.querySelectorAll('.lx')) if (ids[+x.dataset.n] === was || x === e) lineSet(d, x, ids[+x.dataset.n], ids[+x.dataset.n] === LEXI.open); });
     if (top > base) jump(top); else page.scrollTop = 0; mark();
   }
   const jump = i => { if (row >= 0 && (i < base || i >= base + ids.length)) return draw(i); if (i === base) { page.scrollTop = 0; return; } const e = list.find(i - base); if (!e) return; const y = () => page.scrollTop += e.getBoundingClientRect().top - bar.getBoundingClientRect().bottom - 2; y(); requestAnimationFrame(() => { if (e.isConnected) y(); }); };
